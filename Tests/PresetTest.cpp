@@ -61,16 +61,39 @@ int main (int argc, char* argv[])
     check (std::abs (get (p, IDs::outGain) - 3.0f) < 0.01f, "Output not changed by loading a user preset");
     check (! p.isPresetModified(), "not marked edited after loading");
 
-    // compressor On switch belongs to the user's setup: presets never flip it
+    // the family rule (1.6.4): presets set the compressor's ON and LOOKAHEAD like any other control, and leave
+    // Input, Output, Auto Level and the delay Tempo alone
     set (p, IDs::compOn, 0);
+    set (p, IDs::compLook, 1);
+    check (p.isPresetModified(), "switching the compressor or LOOKAHEAD marks a preset edited");
+    check (p.saveUserPreset ("Comp Off"), "save \"Comp Off\" (compressor off, lookahead on)");
+    const auto compFile = folder.getChildFile ("Comp Off.ctpreset").loadFileAsString();
+    check (compFile.contains ("compOn") && compFile.contains ("compLook"), "preset files store the compressor's ON and LOOKAHEAD");
     p.setCurrentProgram (5);   // Endless Sustain
-    check (get (p, IDs::compOn) < 0.5f, "Compressor stays off when choosing a factory preset");
+    check (get (p, IDs::compOn) > 0.5f && get (p, IDs::compLook) < 0.5f, "a factory preset sets the compressor (back on, no lookahead)");
+    set (p, IDs::inGain, 4.0f); set (p, IDs::outGain, -2.0f); set (p, IDs::autoLevel, 0); set (p, IDs::dlyBpm, 97.0f);
+    check (! p.isPresetModified(), "moving Input, Output, Auto Level or Tempo doesn't mark a preset edited");
+    check (p.loadUserPreset ("Comp Off") && get (p, IDs::compOn) < 0.5f && get (p, IDs::compLook) > 0.5f, "your own preset brings its compressor settings back");
+    const auto setupKept = [&] { return std::abs (get (p, IDs::inGain) - 4.0f) < 0.01f && std::abs (get (p, IDs::outGain) + 2.0f) < 0.01f
+                                        && get (p, IDs::autoLevel) < 0.5f && std::abs (get (p, IDs::dlyBpm) - 97.0f) < 0.01f; };
+    check (setupKept(), "your own preset leaves Input, Output, Auto Level and Tempo alone");
+    p.setCurrentProgram (3);
+    check (setupKept(), "a factory preset leaves Input, Output, Auto Level and Tempo alone");
+    // a preset saved before 1.6.4 has no compressor switches: they stay as they are
+    {
+        auto old = juce::XmlDocument::parse (folder.getChildFile ("Comp Off.ctpreset"));
+        for (int i = old->getNumChildElements(); --i >= 0;)
+            if (auto* e = old->getChildElement (i); e->hasTagName ("PARAM") && (e->getStringAttribute ("id") == IDs::compOn || e->getStringAttribute ("id") == IDs::compLook))
+                old->removeChildElement (e, true);
+        old->writeTo (folder.getChildFile ("Old Style.ctpreset"));
+        set (p, IDs::compOn, 0); set (p, IDs::compLook, 1);
+        check (p.loadUserPreset ("Old Style") && get (p, IDs::compOn) < 0.5f && get (p, IDs::compLook) > 0.5f,
+               "a preset from before 1.6.4 leaves the compressor switches as they are");
+        p.deleteUserPreset ("Old Style");
+    }
+    p.deleteUserPreset ("Comp Off");
+    set (p, IDs::compOn, 1); set (p, IDs::compLook, 0); set (p, IDs::inGain, 0.0f); set (p, IDs::autoLevel, 1); set (p, IDs::dlyBpm, 120.0f);
     p.loadUserPreset ("My Tone");
-    check (get (p, IDs::compOn) < 0.5f, "Compressor stays off when loading a user preset");
-    check (! p.isPresetModified(), "switching the compressor doesn't mark a preset edited");
-    check (! folder.getChildFile ("My Tone.ctpreset").loadFileAsString().contains ("compOn"), "preset files don't store the compressor switch");
-    set (p, IDs::compOn, 1);
-    check (get (p, IDs::compOn) > 0.5f, "Compressor back on");
 
     // overwrite
     set (p, IDs::bass, -2.0f);

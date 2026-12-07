@@ -283,11 +283,101 @@ private:
 };
 
 //==============================================================================
+// PlayingLevel (1.6.5): the usual level of your playing, in dB, so Noise Gate, Ducking, Reverb Ducking and Clarity
+// work the same on a quiet or a loud guitar. Feed it an envelope in dB once per sample. A note is the envelope rising
+// 6 dB to a peak and falling 3 dB from it; the level is the 80th percentile of the peaks of the last 24 notes, smoothed
+// over 300 ms. A peak counts if it is within 30 dB of the level, or if it rose at least 20 dB from the valley before
+// it (a picked note, however quiet). Noise wandering in the gaps does neither (its bumps rise 10-15 dB on real DI
+// recordings), so the level holds through pauses.
+// A peak 24 dB over the level, or two picked notes in a row 30 dB under it, mean you play much louder or softer
+// now: learning starts again from there, and the level gets there within ~0.1 s. So it can't get stuck after extreme
+// settings. (Two notes 30 dB under the level that each rose 20 dB can't be noise when the gaps sit 37-42 dB under it.)
+// Until the first note the level is startDb. No allocation; per-sample, so it never depends on the host's buffers.
+class PlayingLevel
+{
+public:
+    static constexpr int kNotes = 24;
+
+    void prepare (double fs, float startLevelDb, float lowestNoteDb)
+    {
+        smooth = onePoleCoef (300.0, fs);
+        smoothFast = onePoleCoef (40.0, fs);    // after starting again: there within ~0.1 s
+        startDb = startLevelDb; lowestDb = lowestNoteDb;
+        reset();
+    }
+
+    void reset() noexcept
+    {
+        peaks.fill (startDb); idx = count = quietRun = 0; seeking = true; fast = false;
+        curMax = -200.0f; valley = 200.0f; usual = level = startDb;
+    }
+
+    void process (float envDb) noexcept
+    {
+        if (seeking)
+        {
+            curMax = std::max (curMax, envDb);
+            if (envDb < curMax - 3.0f)                                   // fallen 3 dB since its peak: that note is over
+            {
+                if (curMax > lowestDb)
+                {
+                    if (count == 0 || curMax > usual + 24.0f) { count = idx = 0; fast = true; }   // the first note, or far over what was learned: start again
+                    if (curMax > usual - 30.0f)                                 // (the first note too: noise before it can't start it)
+                    {
+                        add (curMax); quietRun = 0;
+                    }
+                    else if (curMax - valley >= 20.0f)                          // a picked note, far under the level
+                    {
+                        if (++quietRun >= 2) { count = idx = 0; quietRun = 0; fast = true; }   // two in a row: you play much softer now
+                        add (curMax);
+                    }
+                }
+                seeking = false; valley = envDb;
+            }
+        }
+        else
+        {
+            valley = std::min (valley, envDb);
+            if (envDb > valley + 6.0f) { seeking = true; curMax = envDb; }   // rising 6 dB: the next note (a ringing chord's beating doesn't)
+        }
+        level += (fast ? smoothFast : smooth) * (usual - level);
+        if (fast && std::abs (usual - level) < 0.5f) fast = false;
+    }
+
+    float get() const noexcept { return level; }
+    bool hasNotes() const noexcept { return count > 0; }
+
+private:
+    void add (float pk) noexcept
+    {
+        peaks[(size_t) idx] = pk; idx = (idx + 1) % kNotes; count = std::min (count + 1, kNotes);
+        std::array<float, kNotes> s {};
+        std::copy (peaks.begin(), peaks.begin() + count, s.begin());
+        const int k = (int) std::lround (0.8 * (count - 1));
+        std::nth_element (s.begin(), s.begin() + k, s.begin() + count);
+        usual = s[(size_t) k];
+    }
+
+    std::array<float, kNotes> peaks {};
+    int idx = 0, count = 0, quietRun = 0;
+    bool seeking = true, fast = false;
+    float curMax = -200.0f, valley = 200.0f, usual = -20.0f, level = -20.0f;
+    float smooth = 0.001f, smoothFast = 0.01f, startDb = -20.0f, lowestDb = -80.0f;
+};
+
+//==============================================================================
 // Noise gate with hysteresis and hold. It decides open/closed from a held peak envelope,
 // then fades smoothly, so it never chatters or buzzes on low notes near the threshold.
+// 1.6.5: the threshold follows your playing (PlayingLevel) instead of sitting at a fixed level (it was -85 .. -40 dBFS:
+// a real DI's gaps peak around -60 dBFS, so the presets' 25-35 % never closed). The knob sets how far under your usual
+// note peaks it opens: 36 dB at the lowest setting, 31.5 dB at 25 %, 18 dB at 100 % (it closes 6 dB lower). Real DI
+// recordings' gaps peak 37-42 dB under their playing level. It listens to the guitar before the Input knob,
+// so turning Input up or down doesn't change what it lets through.
 class Gate
 {
 public:
+    static constexpr float kStartDb = -18.0f;    // the playing level assumed until the first note
+
     void prepare (double fs)
     {
         env = 0.0f; gain = 1.0f; open = true; holdLeft = 0;
@@ -296,29 +386,34 @@ public:
         gOpen    = onePoleCoef (0.8, fs);
         gClose   = onePoleCoef (120.0, fs);
         floorGain = dbToGain (-50.0f);
+        playing.prepare (fs, kStartDb, -80.0f);
     }
 
     void setAmount (float a01)
     {
         enabled = a01 > 0.001f;
-        const float thr = -85.0f + 45.0f * a01;  // -85 .. -40 dBFS
-        openLin  = dbToGain (thr);
-        closeLin = dbToGain (thr - 6.0f);        // 6 dB hysteresis
+        belowDb = 36.0f - 18.0f * std::clamp (a01, 0.0f, 1.0f);   // opens this far under the playing level
     }
 
     float getGain() const { return gain; }
+    float getPlayingLevelDb() const { return playing.get(); }
 
-    void process (float* const* ch, int numCh, int n)
+    // inGain: the Input knob's gain on each sample (nullptr = 1), taken back out for the detector
+    void process (float* const* ch, int numCh, int n, const float* inGain = nullptr)
     {
         for (int i = 0; i < n; ++i)
         {
             float peak = 0.0f;
             for (int c = 0; c < numCh; ++c) peak = std::max (peak, std::abs (ch[c][i]));
+            if (inGain != nullptr) peak /= inGain[i];
             env = peak > env ? peak : env + detRel * (peak - env);
+            const float envDb = gainToDb (env);
+            playing.process (envDb);
+            const float openDb = playing.get() - belowDb;
 
-            if (env >= openLin)       { open = true; holdLeft = holdLen; }
-            else if (env < closeLin)  { if (holdLeft > 0) --holdLeft; else open = false; }
-            else if (open)            { holdLeft = holdLen; }
+            if (envDb >= openDb)              { open = true; holdLeft = holdLen; }
+            else if (envDb < openDb - 6.0f)   { if (holdLeft > 0) --holdLeft; else open = false; }   // 6 dB hysteresis
+            else if (open)                    { holdLeft = holdLen; }
 
             const float target = (! enabled || open) ? 1.0f : floorGain;
             if (gain != target)
@@ -334,8 +429,17 @@ private:
     bool enabled = false, open = true;
     int holdLen = 1, holdLeft = 0;
     float env = 0, gain = 1, detRel = 0, gOpen = 0, gClose = 0, floorGain = 0.003f;
-    float openLin = 0, closeLin = 0;
+    float belowDb = 44.0f;
+    PlayingLevel playing;
 };
+
+// Ducking depth (1.6.5) from the guitar's level against its usual playing level: full while you play within 10 dB of
+// it, none once the guitar is 24 dB under it, in between along the way. (It was the envelope times 8, full only at
+// -18 dBFS: a real guitar at -26 dBFS got a third of the depth, and the echoes stayed down long into the gaps.)
+inline float duckDepth (float envDb, float playingDb) noexcept
+{
+    return std::clamp ((envDb - playingDb + 24.0f) * (1.0f / 14.0f), 0.0f, 1.0f);
+}
 
 //==============================================================================
 // Pickup voicing: fixed corrective curves + level normalisation so the
@@ -736,37 +840,48 @@ private:
 // definition region (~1-3 kHz). When the low mids pile up beyond a natural balance - chords, the neck
 // pickup, a boomy cabinet - it dips ~300 Hz, only as far and as long as needed. Balanced playing passes
 // untouched, so it never thins the tone the way a fixed EQ cut does. At 0 it is switched out (bit-exact).
+// 1.6.5: "balanced" is your guitar's own usual balance (its average over the last several seconds of playing), not a
+// fixed figure. Real DI guitars after the cabinet sit 15-17 dB over the old fixed one, so it cut all the time and
+// acted like a fixed EQ cut. The detector runs while Clarity is at 0 too, so it knows your guitar when you turn it up.
 class Clarity
 {
 public:
     static constexpr double kFreq = 300.0, kQ = 0.8;
     static constexpr float kMaxCutDb = 8.0f;
+    static constexpr double kDetMs = 40.0;       // band powers averaged over ~40 ms
+    static constexpr double kUsualSec = 8.0;     // the usual balance: averaged over ~8 s of playing
+    static constexpr float kOverDb = 3.0f;       // the cut starts this far over the usual balance (1.6.6: tried 1-2 dB at 100 %: even playing dipped 4-5 dB)
+    static constexpr float kSlope = 2.5f;        // dB of cut (at 100 %) per dB over that (1.6.6: was 1.6)
 
     void prepare (double fs)
     {
         sr = fs;
         loHp.setHighPass (fs, 200.0, 0.7071); loLp.setLowPass (fs, 450.0, 0.7071);
         hiHp.setHighPass (fs, 1000.0, 0.7071); hiLp.setLowPass (fs, 3000.0, 0.7071);
-        detCoef = onePoleCoef (40.0, fs);          // band powers averaged over ~40 ms
+        detCoef = onePoleCoef (kDetMs, fs);
+        usualCoef = onePoleCoef (kUsualSec * 1000.0, fs);
         cutAtt = onePoleCoef (25.0, fs);           // the dip comes in quickly...
         cutRel = onePoleCoef (250.0, fs);          // ...and lets go gently
+        playing.prepare (fs, -40.0f, -100.0f);
         resetState();
     }
 
     void resetState()
     {
-        loHp.reset(); loLp.reset(); hiHp.reset(); hiLp.reset(); eq.reset();
-        Biquad flat; flat.setIdentity(); eq.glideTo (flat, 0);
-        pLo = pHi = 1.0e-12; cutDb = 0.0f; appliedDb = 0.0f; counter = 0; active = false;
+        loHp.reset(); loLp.reset(); hiHp.reset(); hiLp.reset();
+        pLo = pHi = 1.0e-12; usual = 0.0f; usualCount = 0; playing.reset();
+        resetCut();
+        active = false;
     }
 
     void setAmount (float amount01) { amt = std::clamp (amount01, 0.0f, 1.0f); }
     float getCutDb() const { return active ? appliedDb : 0.0f; }
+    float getUsualBalanceDb() const { return usual; }
 
     void process (float* const* ch, int numCh, int n)
     {
-        if (amt <= 0.0f && ! active) return;                 // switched out: untouched
-        if (! active) { resetState(); active = true; }        // fresh start when switched in
+        const bool on = amt > 0.0f || active;
+        if (on && ! active) { resetCut(); active = true; }    // the dip starts fresh when switched in
         for (int i = 0; i < n; ++i)
         {
             float x = ch[0][i];
@@ -775,11 +890,20 @@ public:
             const double hi = hiLp.process (hiHp.process (x, 0), 0);
             pLo += detCoef * (lo * lo - pLo);
             pHi += detCoef * (hi * hi - pHi);
-            // how far the low mids sit above their natural share: on a balanced clean guitar they sit about
-            // 4-7 dB under the 1-3 kHz region (a ringing note darkens towards 3 dB); chords and a dark neck pickup bring them up to level with it
-            const double ratioDb = 10.0 * std::log10 ((pLo + 1.0e-12) / (pHi + 1.0e-12));
-            const float excess = (float) std::max (0.0, ratioDb + 3.0);
-            const float want = amt * std::min (kMaxCutDb, 1.6f * excess);
+            // playing (not a gap): the two bands together within 25 dB of their usual level
+            const float bandDb = (float) (10.0 * std::log10 (pLo + pHi + 1.0e-20));
+            playing.process (bandDb);
+            const bool isPlaying = playing.hasNotes() && bandDb > playing.get() - 25.0f;
+            // the balance: the low mids against the 1-3 kHz region, and how far it sits over your usual balance
+            const float ratioDb = (float) (10.0 * std::log10 ((pLo + 1.0e-12) / (pHi + 1.0e-12)));
+            if (isPlaying)
+            {
+                if (usualCount < 1000000000) ++usualCount;
+                usual += std::max (usualCoef, 1.0f / (float) usualCount) * (ratioDb - usual);   // a plain average at first
+            }
+            if (! on) continue;
+            const float excess = isPlaying ? std::max (0.0f, ratioDb - usual - kOverDb) : 0.0f;
+            const float want = amt * std::min (kMaxCutDb, kSlope * excess);
             cutDb += (want > cutDb ? cutAtt : cutRel) * (want - cutDb);
 
             // the EQ follows every 16 samples (a short coefficient ramp in between: no zipper noise)
@@ -801,11 +925,19 @@ public:
     }
 
 private:
+    void resetCut()
+    {
+        eq.reset();
+        Biquad flat; flat.setIdentity(); eq.glideTo (flat, 0);
+        cutDb = 0.0f; appliedDb = 0.0f; counter = 0;
+    }
+
     double sr = 48000.0, pLo = 1e-12, pHi = 1e-12;
-    float detCoef = 0.01f, cutAtt = 0.01f, cutRel = 0.001f;
-    float amt = 0.0f, cutDb = 0.0f, appliedDb = 0.0f;
-    int counter = 0;
+    float detCoef = 0.01f, usualCoef = 0.0001f, cutAtt = 0.01f, cutRel = 0.001f;
+    float amt = 0.0f, cutDb = 0.0f, appliedDb = 0.0f, usual = 0.0f;
+    int counter = 0, usualCount = 0;
     bool active = false;
+    PlayingLevel playing;
     Biquad loHp, loLp, hiHp, hiLp, eq;
 };
 
@@ -867,7 +999,7 @@ public:
     {
         std::array<Biquad, 6> t;
         t[0].setHighPass (sr, lowCut, 0.7071);
-        t[1].setLowShelf (sr, 100.0, bass);
+        t[1].setLowShelf (sr, 200.0, bass);      // 1.6.6: was 100 Hz, below most of a guitar after Low Cut and the cabinet (+-12 dB moved it ~1 dB)
         t[2].setPeak (sr, midFreq, 0.8, mid);
         t[3].setPeak (sr, 3000.0, 0.7, presence);
         t[4].setHighShelf (sr, 6000.0, treble);
@@ -998,7 +1130,8 @@ public:
         velCoef = onePoleCoef (15.0, fs);
         paramCoef = onePoleCoef (12.0, fs);    // two stages: ~30 ms S-shaped glide
         duckAtt = onePoleCoef (8.0, fs);
-        duckRel = onePoleCoef (320.0, fs);
+        duckRel = onePoleCoef (100.0, fs);     // 1.6.5: was 320 ms: the echoes stayed down long into the gaps
+        duckLevel.prepare (fs, kDuckStartDb, -90.0f);
         hp.setHighPass (sr, 110.0, 0.6);
         resetState();
     }
@@ -1006,6 +1139,7 @@ public:
     void resetState()      // no allocation, O(1): a complete restart, modulation included
     {
         clearAudio();
+        duckLevel.reset(); duckEnv = 0;
         w = 0;
         phase = 0.0f;
         wow.init (0x1234567u, sr, 0.6f, 1.4f);          // slow, uneven tape-speed drift
@@ -1049,11 +1183,13 @@ public:
     {
         if (idle)
         {
-            // resting: keep the modulation running so it comes back in step, as if it had never stopped
+            // resting: keep the modulation running so it comes back in step, as if it had never stopped,
+            // and keep learning how loud you play, so Ducking is right from the first note when it wakes up
             for (int i = 0; i < n; ++i)
             {
                 phase += phaseInc; if (phase > 2.0f * kPi) phase -= 2.0f * kPi;
                 wow.next(); flutL.next(); flutR.next();
+                followDuck (R != nullptr ? 0.5f * (L[i] + R[i]) : L[i]);
             }
             return;
         }
@@ -1093,9 +1229,7 @@ public:
             w = (w + 1) & mask;
             if (written < size) ++written;
 
-            const float a = std::abs (in);
-            duckEnv += (a > duckEnv ? duckAtt : duckRel) * (a - duckEnv);
-            const float duckGain = 1.0f - 0.9f * duckNow * std::min (1.0f, duckEnv * 8.0f);
+            const float duckGain = 1.0f - 0.9f * duckNow * followDuck (stereo ? 0.5f * (L[i] + R[i]) : L[i]);
             const float wet = mixNow * duckGain;
 
             L[i] += wet * yL;
@@ -1107,10 +1241,22 @@ private:
     void clearAudio()
     {
         written = 0;              // older samples now read as silence - no need to erase the buffers
-        duckEnv = 0; delayVel = 0;
+        delayVel = 0;             // (the ducking envelope runs on while resting, so it is kept)
         mix.snap (0.0f); inFade.snap (0.0f);
         lp.reset(); hp.reset();
     }
+
+    // the ducking detector: the dry guitar's envelope (8 ms up, 100 ms down) against your usual playing level
+    inline float followDuck (float x) noexcept
+    {
+        const float a = std::abs (x);
+        duckEnv += (a > duckEnv ? duckAtt : duckRel) * (a - duckEnv);
+        const float envDb = gainToDb (duckEnv);
+        duckLevel.process (envDb);
+        return duckDepth (envDb, duckLevel.get());
+    }
+
+    static constexpr float kDuckStartDb = -30.0f;   // the playing level (envelope) assumed until the first note
 
     static inline float tapeSat (float x) { return std::tanh (1.4f * x) * (1.0f / 1.4f); }   // unity for small signals
 
@@ -1155,6 +1301,7 @@ private:
     Glide fb, modDepth, duck, width, mix, inFade, style;
     SmoothRandom wow, flutL, flutR;
     float phase = 0, phaseInc = 0, duckEnv = 0, duckAtt = 0, duckRel = 0;
+    PlayingLevel duckLevel;
     Biquad lp, hp;
 };
 
@@ -1199,14 +1346,16 @@ public:
         preSmooth = 1.0 - std::exp (-1.0 / (0.075 * fs));   // two stages: S-shaped, no sudden pitch jump
         paramCoef = onePoleCoef (12.0, fs);    // two stages: ~30 ms S-shaped glide
         duckAtt = onePoleCoef (10.0, fs);
-        duckRel = onePoleCoef (450.0, fs);     // blooms back in over about half a second
+        duckRel = onePoleCoef (150.0, fs);     // blooms back in over about half a second (1.6.5: was 450 ms)
         duckGCoef = onePoleCoef (5.0, fs);
+        duckLevel.prepare (fs, -30.0f, -90.0f);
         resetState();
     }
 
     void resetState()      // no allocation, O(1) per line: a complete restart, modulation included
     {
         clearAudio();
+        duckLevel.reset(); duckEnv = 0.0f;
         for (int c = 0; c < N; ++c) { lfoS[(size_t) c] = std::sin (c * 0.392); lfoC[(size_t) c] = std::cos (c * 0.392); }
         primed = false;
         idle = true;
@@ -1250,16 +1399,24 @@ public:
         }
     }
 
-    void process (float* L, float* R, int n)
+    // duckSrc (1.6.5): the dry guitar for Ducking to listen to, so the delay's echoes don't hold the reverb down in the
+    // gaps (nullptr = the reverb's own input)
+    void process (float* L, float* R, int n, const float* duckSrc = nullptr)
     {
+        const bool stereo = R != nullptr;
+        auto duckIn = [&] (int i) { return duckSrc != nullptr ? std::abs (duckSrc[i])
+                                                              : stereo ? 0.5f * (std::abs (L[i]) + std::abs (R[i])) : std::abs (L[i]); };
         if (idle)
         {
-            // resting: keep the modulation LFOs turning so the reverb comes back in step
+            // resting: keep the modulation LFOs turning so the reverb comes back in step,
+            // and keep learning how loud you play, so Ducking is right from the first note when it wakes up
             for (int i = 0; i < n; ++i)
+            {
                 for (int c = 0; c < N; ++c) stepLfo (c);
+                followDuck (duckIn (i));
+            }
             return;
         }
-        const bool stereo = R != nullptr;
         std::array<float, N> x {}, y {};
         for (int i = 0; i < n; ++i)
         {
@@ -1328,11 +1485,7 @@ public:
             oL = oL * kOutScale + kErLevel * erL;
             oR = oR * kOutScale + kErLevel * erR;
             // ducking: the reverb backs off while you play and blooms in the gaps
-            {
-                const float a = stereo ? 0.5f * (std::abs (L[i]) + std::abs (R[i])) : std::abs (L[i]);
-                duckEnv += (a > duckEnv ? duckAtt : duckRel) * (a - duckEnv);
-            }
-            const float duckTarget = 1.0f - 0.85f * duckAmt * std::min (1.0f, duckEnv * 8.0f);
+            const float duckTarget = 1.0f - 0.85f * duckAmt * followDuck (duckIn (i));
             duckG += duckGCoef * (duckTarget - duckG);
             const float wetNow = mixNow * duckG;
             if (stereo) { L[i] += wetNow * oL; R[i] += wetNow * oR; }
@@ -1384,7 +1537,16 @@ private:
         abs.fill (0.0);
         inHp.reset(); inLp.reset();
         mix.snap (0.0f); inFade.snap (0.0f);
-        duckEnv = 0.0f; duckG = 1.0f;
+        duckG = 1.0f;             // (the ducking envelope runs on while resting, so it is kept)
+    }
+
+    // the ducking detector: the guitar's envelope (10 ms up, 150 ms down) against your usual playing level
+    inline float followDuck (float a) noexcept
+    {
+        duckEnv += (a > duckEnv ? duckAtt : duckRel) * (a - duckEnv);
+        const float envDb = gainToDb (duckEnv);
+        duckLevel.process (envDb);
+        return duckDepth (envDb, duckLevel.get());
     }
 
     static void hadamard (std::array<float, N>& v)
@@ -1418,6 +1580,7 @@ private:
     double lenSmooth = 0, preSmooth = 0, preCur = 0, preMid = 0, preT = 0, erScale = 1, erScaleT = 1, kCur = 1, kT = 1;
     float mixT = 0;
     float duckAmt = 0, duckEnv = 0, duckG = 1, duckAtt = 0.01f, duckRel = 0.001f, duckGCoef = 0.01f;
+    PlayingLevel duckLevel;
     Glide mix, inFade;
     bool primed = false, idle = true;
     Biquad inHp, inLp;

@@ -24,6 +24,33 @@ this zip together with the source code zip
 (CleanToneStudio-{VERSION}-source.zip). It comes with NO WARRANTY.
 Click the CLEAN TONE STUDIO title in the app or plugin for the license notice.
 
+New in 1.6.6
+------------
+* Bass now works on the guitar's low end (200 Hz, was 100 Hz), so turning it up or down
+  makes a clear difference. Presets with a little Bass get a little more of it.
+* Clarity cuts more when you turn it up; even playing is still left alone.
+
+New in 1.6.5
+------------
+* Noise Gate, Clarity and both Ducking controls now follow how loud you play, so they
+  work the same on a quiet or a loud guitar:
+  - Noise Gate closes in the gaps at the presets' settings (25-35 %); before, it only
+    did at 75 % and up. The Input knob no longer changes what it lets through.
+  - Clarity trims the low mids only when they build up beyond your guitar's usual
+    tone, instead of cutting nearly all the time.
+  - Ducking and Reverb Ducking pull the echoes and the reverb back much further while you
+    play (12-16 dB at 100 %, was about 5) and bring them back sooner when you stop.
+  - Reverb Ducking listens to your guitar, not to the delay's echoes.
+* Presets are unchanged. With these controls turned up, your projects will sound a bit
+  different (that's the fix); with them at 0 nothing changes.
+
+New in 1.6.4
+------------
+* Presets hold the sound and leave your levels and listening aids alone: they no longer
+  change Input, and they now set the compressor's ON and LOOKAHEAD switches (presets saved
+  before 1.6.4 leave those two as they are). See "YOUR OWN PRESETS" below.
+* No change to the sound; your projects are as before.
+
 New in 1.6.3
 ------------
 * Click the CLEAN TONE STUDIO title for the contact address: openstudio.plugins@gmail.com
@@ -143,7 +170,8 @@ WHAT'S IN IT (in signal order)
 ------------------------------
 * Input: a Pickup selector (Single Coil, Humbucker or Flat). Each setting applies its own
   EQ correction and level adjustment, so both pickup types hit the compressor the same way.
-  There's also a 50/60 Hz hum filter for single coils and a soft noise gate.
+  There's also a 50/60 Hz hum filter for single coils and a soft noise gate that
+  follows how loud you play.
 
 * Sustain: a smooth optical-style compressor that lets go more slowly the harder it's
   working, with a long gentle tail after sustained playing, and that doesn't over-squash
@@ -151,7 +179,7 @@ WHAT'S IN IT (in signal order)
   through, and a Blend control that mixes in the uncompressed signal to keep detail.
   LOOKAHEAD catches the sharpest pick attacks smoothly (3 ms latency). An ON switch turns
   it off if you already use a hardware compressor before your interface. It fades smoothly
-  without clicking, and changing presets never changes ON or LOOKAHEAD.
+  without clicking. Presets set ON and LOOKAHEAD like any other control (since 1.6.4).
 
 * Warmth: a tube-style stage that adds fullness, more on low notes than high ones, and
   blooms as you dig in. Clean and smooth at low settings, richer as you turn it up.
@@ -242,10 +270,12 @@ YOUR OWN PRESETS
   to go back to it, or Save to keep the changes (same name = replace).
 - "Delete" removes the selected one of your presets (click it twice to confirm). It goes to
   the Recycle Bin, so you can get it back.
-- Presets never change Output, Auto Level, the delay's tempo, or the compressor's ON and
-  LOOKAHEAD switches.
-- If you use the IR Loader, your preset keeps the IRs inside it, so it works on another PC
-  even without the IR files.
+- A preset saves the sound: every knob and switch, including the sections' on switches
+  and the compressor's ON and LOOKAHEAD. If you use the IR Loader, your preset keeps the
+  IRs inside it, so it works on another PC even without the IR files.
+- Presets (factory and your own) leave Input, Output, Auto Level and the delay's tempo
+  alone: they belong to your recording, your mix and your song. Presets saved before 1.6.4
+  leave the compressor's ON and LOOKAHEAD switches as they are.
 - They're stored in  Documents\Clean Tone Studio\Presets  (one .ctpreset file each).
   To move them to another PC, copy that folder.
 
@@ -257,7 +287,8 @@ TIPS
 - Auto Level (on by default) keeps your volume the same when you change presets or knobs.
   Use Output to set how loud the app is.
 - Already using a hardware compressor before your interface? Click the ON button in the
-  SUSTAIN / DYNAMICS panel to switch the plugin's compressor off. Presets won't turn it back on.
+  SUSTAIN / DYNAMICS panel to switch the plugin's compressor off. Presets set it (since 1.6.4),
+  so save your own presets with it off.
 - Double-click any knob to reset it.
 - Window too small or too big? Drag its bottom-right corner; everything scales.
 

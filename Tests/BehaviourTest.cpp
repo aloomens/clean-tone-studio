@@ -83,6 +83,46 @@ static AudioBuffer<float> makeGuitar (double seconds, double silenceAfter, float
     return b;
 }
 
+// Phrases like a real DI take (1.6.5): 4 plucked notes of 0.45 s, then a 1.6 s pause, repeated; the notes peak at
+// peakDb and a noise floor runs underneath at noiseDb (peak), as on Guitar_01.wav (notes ~-20, gaps ~-64 dBFS).
+static AudioBuffer<float> makePhrases (double seconds, float peakDb, float noiseDb, int seed = 7)
+{
+    const int total = (int) (seconds * kSR);
+    AudioBuffer<float> b (1, total);
+    b.clear();
+    Random rng (seed);
+    const float notes[] = { 110.0f, 146.83f, 196.0f, 246.94f, 164.81f, 220.0f, 130.81f, 293.66f };
+    int pos = 0, idx = 0;
+    const int noteLen = (int) (0.45 * kSR), pause = (int) (1.6 * kSR);
+    while (pos < total)
+    {
+        for (int k = 0; k < 4 && pos < total; ++k)
+        {
+            const int period = (int) (kSR / notes[idx++ % 8]);
+            std::vector<float> line ((size_t) period);
+            float lp = 0.0f;
+            for (auto& s : line) { lp += 0.22f * ((rng.nextFloat() * 2.0f - 1.0f) - lp); s = lp * 3.0f; }
+            float last = 0.0f;
+            for (int i = 0; i < noteLen && pos + i < total; ++i)
+            {
+                const size_t j = (size_t) (i % period);
+                const float cur = line[j];
+                line[j] = 0.4985f * (cur + last);
+                last = cur;
+                // damped at the end of the note (fingers off the string), so the pause is really quiet
+                const float damp = i > noteLen - (int) (0.03 * kSR) ? (float) (noteLen - i) / (float) (0.03 * kSR) : 1.0f;
+                b.addSample (0, pos + i, cur * damp);
+            }
+            pos += noteLen;
+        }
+        pos += pause;
+    }
+    b.applyGain (Decibels::decibelsToGain (peakDb) / std::max (1.0e-9f, b.getMagnitude (0, 0, total)));
+    const float n = Decibels::decibelsToGain (noiseDb) / 3.0f;   // uniform noise: peak ~3x its RMS after the sum below
+    for (int i = 0; i < total; ++i) b.addSample (0, i, n * (rng.nextFloat() + rng.nextFloat() + rng.nextFloat() - 1.5f) * 2.0f);
+    return b;
+}
+
 static AudioBuffer<float> makeSine (double seconds, float freq, float amp)
 {
     AudioBuffer<float> b (1, (int) (seconds * kSR));
@@ -317,16 +357,22 @@ static void gateSection()
     std::cout << "\n3) Noise gate at extreme settings\n";
     {
         // 3a) the gate itself: a steady low E at every level around the threshold must come out
-        //     either fully open or fully closed - never buzzing (gain wobbling with each cycle)
+        //     either fully open or fully closed - never buzzing (gain wobbling with each cycle).
+        //     (1.6.5: the threshold follows the playing level, so a note at -20 dBFS sets it first; then the low E
+        //     glides down to each level without a new attack, and stays there)
         float worstRipple = 0.0f, worstAt = 0.0f;
         for (float amount : { 0.5f, 1.0f })
-            for (float levelDb = -75.0f; levelDb <= -25.0f; levelDb += 1.0f)
+            for (float levelDb = -70.0f; levelDb <= -25.0f; levelDb += 1.0f)
             {
                 ct::Gate g; g.prepare (kSR); g.setAmount (amount);
-                const float amp = Decibels::decibelsToGain (levelDb);
-                const int total = (int) (2.0 * kSR), from = (int) (1.6 * kSR);
+                const float amp = Decibels::decibelsToGain (levelDb), loud = Decibels::decibelsToGain (-20.0f);
+                const int total = (int) (3.2 * kSR), from = (int) (2.8 * kSR), fall0 = (int) kSR, fall1 = (int) (1.03 * kSR);
                 std::vector<float> x ((size_t) total), y ((size_t) total);
-                for (int i = 0; i < total; ++i) x[(size_t) i] = y[(size_t) i] = amp * std::sin (2.0f * MathConstants<float>::pi * 82.41f * i / (float) kSR);
+                for (int i = 0; i < total; ++i)
+                {
+                    const float a = i < fall0 ? loud : i >= fall1 ? amp : loud + (amp - loud) * (float) (i - fall0) / (float) (fall1 - fall0);
+                    x[(size_t) i] = y[(size_t) i] = a * std::sin (2.0f * MathConstants<float>::pi * 82.41f * i / (float) kSR);
+                }
                 for (int pos = 0; pos < total; pos += 64)
                 {
                     float* ch[1] = { y.data() + pos };
@@ -521,7 +567,7 @@ static void recallExtraSection()
         a.saveUserPreset (name);
         CleanToneAudioProcessor b;
         b.loadUserPreset (name);
-        set (b, IDs::autoLevel, 0);           // presets leave Output / Auto Level / Compressor On alone
+        set (b, IDs::autoLevel, 0);           // presets leave Input / Output / Auto Level / Tempo alone
         const auto out = render (b, guitar, 512);
         a.deleteUserPreset (name);
         const float d = diffDb (ref, out);
@@ -960,6 +1006,7 @@ static void labStressSection()
             p.setRateAndBufferSizeDetails (kSR, 512); p.prepareToPlay (kSR, 512);
             const auto g = makeGuitar (3.0, 0.5);
             AudioBuffer<float> out (2, g.getNumSamples()), blk (2, 512);
+            out.clear();          // (the loop renders whole blocks only: the tail stays silent, not undefined memory)
             MidiBuffer midi;
             for (int pos = 0; pos + 512 <= g.getNumSamples(); pos += 512)
             {
@@ -976,7 +1023,7 @@ static void labStressSection()
         const auto leftOnly = stereoRun (false, 1.0f, 0.0f);
         const float leak = leftOnly.getMagnitude (1, 0, leftOnly.getNumSamples());
         check (identical, "same signal in both inputs (delay/reverb off): left and right outputs bit-identical");
-        check (leak == 0.0f, "left-only input (delay/reverb off): right output exactly silent");
+        check (leak == 0.0f, "left-only input (delay/reverb off): right output exactly silent (peak " + String (leak, 12) + ")");
         const auto fx = stereoRun (true, 1.0f, 1.0f);
         double sideE = 0, midE = 0;
         for (int i = 0; i < fx.getNumSamples(); ++i)
@@ -1536,15 +1583,6 @@ static void modulesSection()
 
     // --- 1.5: Clarity, Pick, Tight Warmth, reverb Ducking ---
     {
-        auto bandDb = [] (const AudioBuffer<float>& b, double lo, double hi)
-        {
-            ct::Biquad h1, h2, l1, l2;
-            h1.setHighPass (kSR, lo, 0.7071); h2.setHighPass (kSR, lo, 0.7071); l1.setLowPass (kSR, hi, 0.7071); l2.setLowPass (kSR, hi, 0.7071);
-            double e = 0;
-            for (int i = (int) (0.5 * kSR); i < b.getNumSamples(); ++i)
-            { const float y = l2.process (l1.process (h2.process (h1.process (b.getSample (0, i), 0), 0), 0), 0); e += (double) y * y; }
-            return 10.0 * std::log10 (e + 1e-30);
-        };
         auto darken = [] (AudioBuffer<float> b, double hz)
         {
             ct::Biquad l1, l2; l1.setLowPass (kSR, hz, 0.7071); l2.setLowPass (kSR, hz, 0.7071);
@@ -1552,23 +1590,72 @@ static void modulesSection()
             b.applyGain (0.25f / b.getMagnitude (0, 0, b.getNumSamples()));
             return b;
         };
-        auto clarityCut = [&] (const AudioBuffer<float>& sig, double& definition)
+        // Clarity (1.6.5): it compares the low mids with your guitar's own usual balance, so a tone that is simply dark
+        // is left alone once Clarity has heard it, and a build-up (here: the tone turning dark after 10 s) is trimmed
+        auto bandDbIn = [] (const AudioBuffer<float>& b, double lo, double hi, double t0, double t1)
         {
-            float lo[2], hi[2];
+            ct::Biquad h1, h2, l1, l2;
+            h1.setHighPass (kSR, lo, 0.7071); h2.setHighPass (kSR, lo, 0.7071); l1.setLowPass (kSR, hi, 0.7071); l2.setLowPass (kSR, hi, 0.7071);
+            double e = 0;
+            const int i0 = (int) (t0 * kSR), i1 = std::min (b.getNumSamples(), (int) (t1 * kSR));
+            for (int i = 0; i < i1; ++i)
+            {
+                const float y = l2.process (l1.process (h2.process (h1.process (b.getSample (0, i), 0), 0), 0), 0);
+                if (i >= i0) e += (double) y * y;
+            }
+            return 10.0 * std::log10 (e + 1e-30);
+        };
+        auto clarityMove = [&] (const AudioBuffer<float>& sig, double t0, double t1, double& definition)
+        {
+            double lo[2], hi[2];
             for (int on = 0; on < 2; ++on)
             {
                 CleanToneAudioProcessor p; resetToBaseline (p); set (p, IDs::revOn, 0); set (p, IDs::clarity, on ? 100.0f : 0.0f);
                 const auto out = render (p, sig, 512);
-                lo[on] = (float) bandDb (out, 200, 450); hi[on] = (float) bandDb (out, 1000, 3000);
+                lo[on] = bandDbIn (out, 200, 450, t0, t1); hi[on] = bandDbIn (out, 1000, 3000, t0, t1);
             }
             definition = hi[1] - hi[0];
             return lo[1] - lo[0];
         };
-        double defBright = 0, defDark = 0;
-        const double cutBright = clarityCut (guitar, defBright), cutDark = clarityCut (darken (guitar, 1500.0), defDark);
-        check (cutDark < cutBright - 1.0 && cutDark < -2.5 && std::abs (defDark) < 1.0 && std::abs (defBright) < 1.0,
-               "Clarity: trims the low mids harder when they build up (dark tone " + String (cutDark, 1) + " dB, bright tone "
-               + String (cutBright, 1) + " dB) and leaves 1-3 kHz alone (" + String (defDark, 2) + " / " + String (defBright, 2) + " dB)");
+        // phrases (4 notes, a pause) as a real DI take; after 3 phrases the low mids build up 9 dB (a boomy chord voicing,
+        // the neck pickup); a dark tone (highs rolled off) all the way through must be left alone
+        const double P = 4 * 0.45 + 1.6;
+        const auto phrases = makePhrases (5 * P, -20.0f, -62.0f);
+        const auto darkPhrases = darken (phrases, 1500.0);
+        AudioBuffer<float> buildUp (phrases);
+        {
+            ct::Biquad mud; mud.setPeak (kSR, 300.0, 0.8, 9.0);
+            const int at = (int) (3 * P * kSR);                       // in a pause: the switch is inaudible
+            for (int i = 0; i < buildUp.getNumSamples(); ++i)
+            {
+                const float y = mud.process (buildUp.getSample (0, i), 0);
+                if (i >= at) buildUp.setSample (0, i, y);
+            }
+        }
+        double defSteady = 0, defDark = 0, defBuild = 0;
+        const double cutSteady = clarityMove (buildUp, P, 3 * P, defSteady);
+        const double cutDark = clarityMove (darkPhrases, P, 5 * P, defDark);
+        const double cutBuild = clarityMove (buildUp, 3 * P, 5 * P, defBuild);
+        check (cutSteady > -1.0 && cutDark > -1.0, "Clarity 100 %: a steady tone (" + String (cutSteady, 1) + " dB) and a steady dark one ("
+                                                   + String (cutDark, 1) + " dB) keep their low mids: it is not a fixed EQ cut");
+        // the deepest dip (Clarity on its own, on the dry phrases): on the steady phrases after the first, and on the build-up
+        float dipSteady = 0.0f, dipBuild = 0.0f;
+        {
+            ct::Clarity c; c.prepare (kSR); c.setAmount (1.0f);
+            AudioBuffer<float> x (buildUp);
+            for (int pos = 0; pos < x.getNumSamples(); pos += 64)
+            {
+                float* ch[1] = { x.getWritePointer (0) + pos };
+                c.process (ch, 1, std::min (64, x.getNumSamples() - pos));
+                const double t = pos / kSR;
+                if (t >= P && t < 3 * P) dipSteady = std::max (dipSteady, c.getCutDb());
+                if (t >= 3 * P)          dipBuild = std::max (dipBuild, c.getCutDb());
+            }
+        }
+        check (cutBuild < -1.8 && dipBuild > 6.0 && dipSteady < 2.0 && std::abs (defBuild) < 1.0 && std::abs (defSteady) < 1.0 && std::abs (defDark) < 1.0,
+               "Clarity 100 %: trims the low mids when they build up 9 dB (" + String (cutBuild, 1) + " dB on average, dips up to "
+               + String (dipBuild, 1) + " dB; " + String (dipSteady, 1) + " dB at most on the steady tone) and leaves 1-3 kHz alone ("
+               + String (defBuild, 2) + " / " + String (defSteady, 2) + " / " + String (defDark, 2) + " dB)");
 
         // Pick: attack (first 15 ms of each note) against the body (300-600 ms later), averaged over the notes
         auto attackToBody = [&] (float pickPct)
@@ -1666,6 +1753,180 @@ static void modulesSection()
                + String (d0.second - d1.second, 1) + " dB once you stop");
     }
 
+    // --- 1.6.5: Noise Gate, Ducking and Reverb Ducking follow your playing level ---
+    // Phrases like a real DI take (4 notes, a 1.6 s pause) with the noise 42 dB under the notes (real DIs: 37-42 dB).
+    {
+        const double P = 4 * 0.45 + 1.6;                         // one phrase, s
+        auto phraseCount = [&] (const AudioBuffer<float>& b, double from) { return (int) ((b.getNumSamples() / kSR - from) / P); };
+
+        // the gate's gain on every sample (one sample at a time); inputGain: the signal is that much louder and the
+        // detector is told so, as the Input knob does
+        auto runGate = [] (const AudioBuffer<float>& in, float amount, std::vector<float>& gains, std::vector<float>* level = nullptr,
+                           float inputGain = 0.0f)
+        {
+            ct::Gate g; g.prepare (kSR); g.setAmount (amount);
+            const int n = in.getNumSamples();
+            gains.assign ((size_t) n, 1.0f);
+            if (level != nullptr) level->assign ((size_t) n, 0.0f);
+            for (int i = 0; i < n; ++i)
+            {
+                float s = in.getSample (0, i) * (inputGain > 0.0f ? inputGain : 1.0f);
+                float* ch[1] = { &s };
+                g.process (ch, 1, 1, inputGain > 0.0f ? &inputGain : nullptr);
+                gains[(size_t) i] = g.getGain();
+                if (level != nullptr) (*level)[(size_t) i] = g.getPlayingLevelDb();
+            }
+        };
+        // share of the gaps' late part (0.4 s after the last note to 50 ms before the next) turned down more than 6 dB,
+        // and share of the notes (5 ms in to 40 ms before their end) let through within 1 dB; phrases from 'from' s on
+        auto gateStats = [&] (const std::vector<float>& gains, double from, int phrases, double& closed, double& open)
+        {
+            long nc = 0, tc = 0, no = 0, to = 0;
+            for (int k = 0; k < phrases; ++k)
+            {
+                const double t = from + k * P;
+                for (int j = 0; j < 4; ++j)
+                    for (int i = (int) ((t + j * 0.45 + 0.005) * kSR); i < (int) ((t + (j + 1) * 0.45 - 0.04) * kSR); ++i)
+                    { ++to; if (gains[(size_t) i] > 0.891f) ++no; }
+                for (int i = (int) ((t + 1.8 + 0.4) * kSR); i < (int) ((t + P - 0.05) * kSR) && i < (int) gains.size(); ++i)
+                { ++tc; if (gains[(size_t) i] < 0.5f) ++nc; }
+            }
+            closed = 100.0 * nc / std::max (1L, tc); open = 100.0 * no / std::max (1L, to);
+        };
+
+        // 1) quiet, normal and loud guitars: the presets' 25 % closes in the gaps of all three, and every note gets through
+        {
+            String msg; bool ok = true;
+            for (float peak : { -40.0f, -20.0f, -6.0f })
+            {
+                const auto in = makePhrases (34.0, peak, peak - 42.0f);
+                std::vector<float> g25, g100;
+                runGate (in, 0.25f, g25); runGate (in, 1.0f, g100);
+                double c25, o25, c100, o100;
+                gateStats (g25, 2 * P, phraseCount (in, 2 * P), c25, o25);
+                gateStats (g100, 2 * P, phraseCount (in, 2 * P), c100, o100);
+                ok = ok && c25 >= 95.0 && o25 >= 99.0 && c100 >= 95.0 && o100 >= 99.0;
+                msg << (msg.isEmpty() ? "" : "; ") << String (peak, 0) << " dBFS: " << String (c25, 0) << " / " << String (c100, 0)
+                    << " % closed, " << String (std::min (o25, o100), 1) << " % open";
+            }
+            check (ok, "Noise Gate 25 % / 100 % closes in the gaps of a quiet, a normal and a loud guitar and lets every note through (" + msg + ")");
+        }
+
+        // 2) the Input knob doesn't change what the gate lets through (+12 dB: the same gain on every sample)
+        {
+            const auto in = makePhrases (20.0, -20.0f, -62.0f);
+            std::vector<float> g1, g4;
+            runGate (in, 0.5f, g1); runGate (in, 0.5f, g4, nullptr, 4.0f);
+            float worst = 0.0f;
+            for (size_t i = 0; i < g1.size(); ++i) worst = std::max (worst, std::abs (g1[i] - g4[i]));
+            check (worst < 1.0e-6f, "Noise Gate: Input +12 dB doesn't change what it lets through (largest gain difference " + String (worst, 7) + ")");
+        }
+
+        // 3) 10 s of noise before the first note and a 20 s pause: it learns your notes, not the noise, and keeps them
+        {
+            const auto a = makePhrases (4 * P, -20.0f, -62.0f, 7), b = makePhrases (3 * P, -20.0f, -62.0f, 9);
+            const double lead = 10.0, pause = 20.0, startA = lead, startB = lead + 4 * P + pause;
+            AudioBuffer<float> in (1, (int) ((startB + 3 * P) * kSR));
+            Random rng (11);
+            const float nz = Decibels::decibelsToGain (-62.0f) / 3.0f;
+            for (int i = 0; i < in.getNumSamples(); ++i) in.setSample (0, i, nz * (rng.nextFloat() + rng.nextFloat() + rng.nextFloat() - 1.5f) * 2.0f);
+            in.copyFrom (0, (int) (startA * kSR), a, 0, 0, a.getNumSamples());
+            in.copyFrom (0, (int) (startB * kSR), b, 0, 0, b.getNumSamples());
+            std::vector<float> g, lv;
+            runGate (in, 0.25f, g, &lv);
+            long closedLead = 0;
+            for (int i = (int) (1.0 * kSR); i < (int) (lead * kSR); ++i) if (g[(size_t) i] < 0.5f) ++closedLead;
+            const double leadPct = 100.0 * closedLead / ((lead - 1.0) * kSR);
+            const float before = lv[(size_t) ((startA + 4 * P) * kSR)], after = lv[(size_t) (startB * kSR) - 1];
+            double c, o; gateStats (g, startB, 3, c, o);
+            check (leadPct >= 95.0 && std::abs (before + 20.0f) < 3.0f && std::abs (after - before) < 1.0f && o >= 99.0 && c >= 95.0,
+                   "Noise Gate: closed in " + String (leadPct, 0) + " % of 10 s of noise before the first note; playing level "
+                   + String (before, 1) + " dB, " + String (after, 1) + " dB after a 20 s pause; then " + String (o, 1) + " % of the notes open, "
+                   + String (c, 0) + " % of the gaps closed");
+        }
+
+        // 4) you play 35 dB softer, then loud again: it follows within two phrases, so quiet notes are never cut off for good
+        {
+            const auto loud = makePhrases (5 * P, -5.0f, -62.0f, 7), quiet = makePhrases (6 * P, -40.0f, -82.0f, 9);   // (Volume knob down: the noise drops too)
+            AudioBuffer<float> in (1, loud.getNumSamples() * 2 + quiet.getNumSamples());
+            in.copyFrom (0, 0, loud, 0, 0, loud.getNumSamples());
+            in.copyFrom (0, loud.getNumSamples(), quiet, 0, 0, quiet.getNumSamples());
+            in.copyFrom (0, loud.getNumSamples() + quiet.getNumSamples(), loud, 0, 0, loud.getNumSamples());
+            std::vector<float> g, lv;
+            runGate (in, 0.25f, g, &lv);
+            double cq, oq, cl, ol;
+            gateStats (g, 5 * P + 2 * P, 4, cq, oq);
+            gateStats (g, 11 * P + 2 * P, 3, cl, ol);
+            const float lq = lv[(size_t) (11 * P * kSR) - 1], ll = lv[lv.size() - 1];
+            check (oq >= 99.0 && cq >= 95.0 && ol >= 99.0 && cl >= 95.0 && std::abs (lq + 40.0f) < 3.0f && std::abs (ll + 5.0f) < 3.0f,
+                   "Noise Gate: 35 dB softer, then loud again: " + String (oq, 1) + " / " + String (ol, 1) + " % of the notes open, "
+                   + String (cq, 0) + " / " + String (cl, 0) + " % of the gaps closed (playing level " + String (lq, 1) + " / " + String (ll, 1) + " dB)");
+        }
+
+        // energy of x over the phrases from 'from' s on, in [t + a, t + b] of each phrase
+        auto phraseDb = [&] (const std::vector<float>& x, double from, int phrases, double a, double b)
+        {
+            double e = 0;
+            for (int k = 0; k < phrases; ++k)
+                for (int i = (int) ((from + k * P + a) * kSR); i < (int) ((from + k * P + b) * kSR) && i < (int) x.size(); ++i) e += (double) x[(size_t) i] * x[(size_t) i];
+            return 10.0 * std::log10 (e + 1e-30);
+        };
+
+        // 5) delay Ducking 100 %: the echoes step back while you play and are back as soon as you stop, the same on a
+        //    quiet and a loud guitar
+        {
+            String msg; bool ok = true; double first = 0;
+            for (float peak : { -20.0f, -40.0f })
+            {
+                const auto in = makePhrases (34.0, peak, peak - 42.0f);
+                const int n = in.getNumSamples();
+                double playing[2], after[2];
+                for (int d = 0; d < 2; ++d)
+                {
+                    ct::SmoothDelay dl; dl.prepare (kSR); dl.setParams (350.0f, 0.4f, 6000.0f, 0.0f, d == 1 ? 1.0f : 0.0f, 0.0f, 0.5f, true);
+                    std::vector<float> L ((size_t) n), wet ((size_t) n);
+                    for (int i = 0; i < n; ++i) L[(size_t) i] = in.getSample (0, i);
+                    for (int pos = 0; pos < n; pos += 256) dl.process (L.data() + pos, nullptr, std::min (256, n - pos));
+                    for (int i = 0; i < n; ++i) wet[(size_t) i] = L[(size_t) i] - in.getSample (0, i);
+                    playing[d] = phraseDb (wet, 2 * P, phraseCount (in, 2 * P), 0.4, 1.75);
+                    after[d] = phraseDb (wet, 2 * P, phraseCount (in, 2 * P), 1.8 + 0.4, 1.8 + 1.2);
+                }
+                const double down = playing[0] - playing[1], back = after[0] - after[1];
+                ok = ok && down >= 10.0 && back < 3.0 && (peak > -30.0f || std::abs (down - first) < 2.0);
+                if (peak > -30.0f) first = down;
+                msg << (msg.isEmpty() ? "" : "; ") << String (peak, 0) << " dBFS: " << String (down, 1) << " dB down while playing, "
+                    << String (back, 1) << " dB 0.4-1.2 s after";
+            }
+            check (ok, "Ducking 100 %: the echoes step back while you play and come back when you stop, at any level (" + msg + ")");
+        }
+
+        // 6) Reverb Ducking listens to the guitar, not to the delay's echoes in front of it: it blooms in the gaps
+        //    even while echoes ring there
+        {
+            const auto dry = makePhrases (34.0, -20.0f, -62.0f);
+            const int n = dry.getNumSamples(), e1 = (int) (0.5 * kSR), e2 = (int) (1.0 * kSR);
+            std::vector<float> withEchoes ((size_t) n);
+            for (int i = 0; i < n; ++i)
+                withEchoes[(size_t) i] = dry.getSample (0, i) + (i >= e1 ? 0.5f * dry.getSample (0, i - e1) : 0.0f)
+                                                             + (i >= e2 ? 0.25f * dry.getSample (0, i - e2) : 0.0f);
+            auto reverbWet = [&] (float duck, bool listenToDry, double& playing, double& gap)
+            {
+                ct::CleanReverb rv; rv.prepare (kSR); rv.setParams (0.6f, 2.5f, 20.0f, 6500.0f, 200.0f, 1.0f, true, duck);
+                std::vector<float> L (withEchoes), R (withEchoes), wet ((size_t) n);
+                for (int pos = 0; pos < n; pos += 256)
+                    rv.process (L.data() + pos, R.data() + pos, std::min (256, n - pos), listenToDry ? dry.getReadPointer (0) + pos : nullptr);
+                for (int i = 0; i < n; ++i) wet[(size_t) i] = L[(size_t) i] - withEchoes[(size_t) i];
+                playing = phraseDb (wet, 2 * P, phraseCount (dry, 2 * P), 0.4, 1.75);
+                gap = phraseDb (wet, 2 * P, phraseCount (dry, 2 * P), 1.8 + 0.5, 1.8 + 1.4);
+            };
+            double p0, g0, p1, g1, pm, gm;
+            reverbWet (0.0f, true, p0, g0); reverbWet (1.0f, true, p1, g1); reverbWet (1.0f, false, pm, gm);
+            check (p0 - p1 >= 6.0 && g0 - g1 < 3.0 && g0 - gm > g0 - g1 + 3.0,
+                   "Reverb Ducking 100 % with echoes in the gaps: " + String (p0 - p1, 1) + " dB down while playing, "
+                   + String (g0 - g1, 1) + " dB in the gaps (listening to the echoes too it would be " + String (g0 - gm, 1) + " dB)");
+        }
+    }
+
     // --- 1.6: free software - the name the host shows, and the About box's license notice ---
     {
         CleanToneAudioProcessor p;
@@ -1740,6 +2001,310 @@ static void modulesSection()
 }
 
 //==============================================================================
+//==============================================================================
+// --diag-controls F [--from S] [--len S] [--only gate|clarity|duck]: what Noise Gate, Clarity, Ducking and Reverb
+// Ducking actually do to a real recording. Baseline: Studio Clean, Auto Level off, delay and reverb off (each is
+// switched on for its own ducking test). Frames of 20 ms; "playing" = input within 30 dB of its loud level (95th
+// percentile), "gaps" = more than 40 dB under it.
+static void diagControls (const String& path, double from, double len, const String& only)
+{
+    AudioFormatManager fm; fm.registerBasicFormats();
+    std::unique_ptr<AudioFormatReader> rd (fm.createReaderFor (File (path)));
+    if (rd == nullptr) { std::cout << "can't read " << path << "\n"; return; }
+    kSR = rd->sampleRate;
+    const int s0 = (int) std::min ((double) rd->lengthInSamples, from * kSR);
+    const int n = (int) std::min ((double) rd->lengthInSamples - s0, len > 0 ? len * kSR : 1e12);
+    AudioBuffer<float> raw ((int) rd->numChannels, n);
+    rd->read (&raw, 0, n, s0, true, true);
+    AudioBuffer<float> in (1, n);
+    in.clear();
+    for (int c = 0; c < raw.getNumChannels(); ++c) in.addFrom (0, 0, raw, c, 0, n, 1.0f / (float) raw.getNumChannels());
+    std::cout << File (path).getFileName() << ": " << String (n / kSR, 1) << " s from " << String (from, 0) << " s, " << (int) kSR << " Hz, "
+              << rd->numChannels << " ch\n";
+
+    const int hop = (int) (0.02 * kSR), frames = n / hop;
+    auto frameDb = [&] (const float* x, int f, bool peak)
+    {
+        double e = 0; float pk = 0;
+        for (int i = f * hop; i < (f + 1) * hop; ++i) { e += (double) x[i] * x[i]; pk = std::max (pk, std::abs (x[i])); }
+        return peak ? 20.0f * std::log10 (pk + 1e-12f) : (float) (10.0 * std::log10 (e / hop + 1e-20));
+    };
+    std::vector<float> inDb ((size_t) frames), inPk ((size_t) frames);
+    for (int f = 0; f < frames; ++f) { inDb[(size_t) f] = frameDb (in.getReadPointer (0), f, false); inPk[(size_t) f] = frameDb (in.getReadPointer (0), f, true); }
+    std::vector<float> sorted;
+    for (float v : inDb) if (v > -150.0f) sorted.push_back (v);
+    std::sort (sorted.begin(), sorted.end());
+    auto pct = [&] (const std::vector<float>& v, double q) { return v.empty() ? -200.0f : v[(size_t) (q * (double) (v.size() - 1))]; };
+    const float loud = pct (sorted, 0.95);
+    std::vector<float> gapPk;
+    for (int f = 0; f < frames; ++f) if (inDb[(size_t) f] > -150.0f && inDb[(size_t) f] < loud - 40.0f) gapPk.push_back (inPk[(size_t) f]);
+    std::sort (gapPk.begin(), gapPk.end());
+    std::vector<float> gapRms;
+    for (int f = 0; f < frames; ++f) if (inDb[(size_t) f] > -150.0f && inDb[(size_t) f] < loud - 40.0f) gapRms.push_back (inDb[(size_t) f]);
+    std::sort (gapRms.begin(), gapRms.end());
+    int digitalZero = 0; for (float v : inDb) if (v <= -150.0f) ++digitalZero;
+    std::cout << "input: loud level (95th pct, 20 ms RMS) " << String (loud, 1) << " dBFS; peak " << String (Decibels::gainToDecibels (in.getMagnitude (0, 0, n)), 1)
+              << " dBFS; gaps (> 40 dB under loud): " << gapRms.size() << " frames, RMS median " << String (pct (gapRms, 0.5), 1)
+              << " dBFS, peak median " << String (pct (gapPk, 0.5), 1) << " / 90th pct " << String (pct (gapPk, 0.9), 1) << " dBFS; digital silence "
+              << digitalZero << " frames\n";
+
+    auto renderWith = [&] (std::function<void (CleanToneAudioProcessor&)> setup)
+    {
+        CleanToneAudioProcessor p;
+        prepare (p, 512);
+        p.loadFactoryPreset (0);
+        set (p, IDs::autoLevel, 0); set (p, IDs::dlyOn, 0); set (p, IDs::revOn, 0);
+        if (setup) setup (p);
+        AudioBuffer<float> y = render (p, in, 512, {}, false);
+        const int L = p.getLatencySamples();
+        AudioBuffer<float> o (1, n); o.clear();
+        for (int i = 0; i + L < n; ++i) o.setSample (0, i, 0.5f * (y.getSample (0, i + L) + y.getSample (1, i + L)));
+        return o;
+    };
+    auto levels = [&] (const AudioBuffer<float>& o, double lo, double hi)
+    {
+        std::vector<float> v ((size_t) frames);
+        ct::Biquad a, b, c, d;
+        if (lo > 0) { a.setHighPass (kSR, lo, 0.7071); b.setHighPass (kSR, lo, 0.7071); }
+        if (hi > 0) { c.setLowPass (kSR, hi, 0.7071); d.setLowPass (kSR, hi, 0.7071); }
+        std::vector<float> x ((size_t) n);
+        for (int i = 0; i < n; ++i)
+        {
+            float s = o.getSample (0, i);
+            if (lo > 0) s = b.process (a.process (s, 0), 0);
+            if (hi > 0) s = d.process (c.process (s, 0), 0);
+            x[(size_t) i] = s;
+        }
+        for (int f = 0; f < frames; ++f) v[(size_t) f] = frameDb (x.data(), f, false);
+        return v;
+    };
+    auto playing = [&] (int f) { return inDb[(size_t) f] > loud - 30.0f; };
+    auto gap = [&] (int f) { return inDb[(size_t) f] > -150.0f && inDb[(size_t) f] < loud - 40.0f; };
+
+    // ---- Tone controls (Dec 6 2026): Bass, Warmth, Clarity against a neutral baseline (Warmth 0, Clarity 0)
+    if (only == "tone")
+    {
+        auto neutral = [] (CleanToneAudioProcessor& p) { set (p, IDs::warmth, 0); set (p, IDs::clarity, 0); set (p, IDs::bass, 0); };
+        const auto ref = renderWith (neutral);
+        const double edges[] { 0, 100, 200, 400, 800, 1600, 3200, 6400, 0 };
+        std::vector<std::vector<float>> refBands;
+        for (int b = 0; b < 8; ++b) refBands.push_back (levels (ref, edges[b], edges[b + 1]));
+        const auto refAll = levels (ref, 0, 0);
+        auto row = [&] (const String& name, std::function<void (CleanToneAudioProcessor&)> extra)
+        {
+            const auto o = renderWith ([&] (CleanToneAudioProcessor& p) { neutral (p); extra (p); });
+            String s = "| " + name + " |";
+            auto meanDiff = [&] (const std::vector<float>& a, const std::vector<float>& r)
+            {
+                double sum = 0; int k = 0;
+                for (int f = 0; f < frames; ++f) if (playing (f) && r[(size_t) f] > -120.0f) { sum += a[(size_t) f] - r[(size_t) f]; ++k; }
+                return k ? (float) (sum / k) : 0.0f;
+            };
+            s << " " << String (meanDiff (levels (o, 0, 0), refAll), 2) << " |";
+            for (int b = 0; b < 8; ++b) s << " " << String (meanDiff (levels (o, edges[b], edges[b + 1]), refBands[(size_t) b]), 2) << " |";
+            std::cout << s << "\n";
+        };
+        // the input band levels while playing, so the band changes can be weighed (where the guitar's energy is)
+        {
+            String s = "| input band level (dB re whole, playing) | |";
+            const auto inAll = levels (in, 0, 0);
+            for (int b = 0; b < 8; ++b)
+            {
+                const auto v = levels (in, edges[b], edges[b + 1]);
+                double sum = 0; int k = 0;
+                for (int f = 0; f < frames; ++f) if (playing (f)) { sum += v[(size_t) f] - inAll[(size_t) f]; ++k; }
+                s << " " << String (k ? sum / k : 0.0, 1) << " |";
+            }
+            std::cout << "\nTone controls, mean change while playing (dB) against Studio Clean with Warmth 0, Clarity 0, Bass 0 (Auto Level, delay, reverb off)\n"
+                      << "| setting | overall | < 100 Hz | 100-200 | 200-400 | 400-800 | 800-1.6k | 1.6-3.2k | 3.2-6.4k | > 6.4k |\n|---|---|---|---|---|---|---|---|---|---|\n"
+                      << s << "\n";
+        }
+        for (float v : { -12.0f, -6.0f, 6.0f, 12.0f }) row ("Bass " + String (v, 0) + " dB", [v] (CleanToneAudioProcessor& p) { set (p, IDs::bass, v); });
+        for (float v : { 30.0f, 60.0f, 100.0f }) row ("Warmth " + String (v, 0) + " %", [v] (CleanToneAudioProcessor& p) { set (p, IDs::warmth, v); });
+        row ("Warmth 100 % Tight", [] (CleanToneAudioProcessor& p) { set (p, IDs::warmth, 100); set (p, IDs::warmTight, 1); });
+        for (float v : { 30.0f, 60.0f, 100.0f }) row ("Clarity " + String (v, 0) + " %", [v] (CleanToneAudioProcessor& p) { set (p, IDs::clarity, v); });
+
+        // Warmth's harmonics on a steady note at this recording's loud level (RMS), through the whole chain
+        std::cout << "\nWarmth on a steady tone at the recording's loud level (" << String (loud, 1) << " dBFS RMS), harmonics re the fundamental at the output\n"
+                  << "| tone | Warmth | H2 dB | H3 dB | level change dB |\n|---|---|---|---|---|\n";
+        for (double f0 : { 110.0, 330.0 })
+        {
+            const int m = (int) (3.0 * kSR);
+            AudioBuffer<float> tone (1, m);
+            const float amp = Decibels::decibelsToGain (loud) * std::sqrt (2.0f);
+            for (int i = 0; i < m; ++i) tone.setSample (0, i, amp * (float) std::sin (2.0 * MathConstants<double>::pi * f0 * i / kSR));
+            auto goertzel = [&] (const AudioBuffer<float>& y, double fr)
+            {
+                const int a = (int) (1.5 * kSR), N = (int) kSR;   // 1 s after 1.5 s of settling
+                double re = 0, im = 0;
+                for (int i = 0; i < N; ++i)
+                {
+                    const double w = 0.5 - 0.5 * std::cos (2.0 * MathConstants<double>::pi * i / N);
+                    const double ph = 2.0 * MathConstants<double>::pi * fr * (a + i) / kSR;
+                    const double s = 0.5 * (y.getSample (0, a + i) + y.getSample (1, a + i)) * w;
+                    re += s * std::cos (ph); im -= s * std::sin (ph);
+                }
+                return 20.0 * std::log10 (std::sqrt (re * re + im * im) + 1e-15);
+            };
+            double base = 0;
+            for (float w : { 0.0f, 30.0f, 60.0f, 100.0f, -100.0f })   // -100 = 100 % with Tight
+            {
+                CleanToneAudioProcessor p;
+                prepare (p, 512);
+                p.loadFactoryPreset (0);
+                set (p, IDs::autoLevel, 0); set (p, IDs::dlyOn, 0); set (p, IDs::revOn, 0); set (p, IDs::clarity, 0); set (p, IDs::warmth, std::abs (w)); set (p, IDs::warmTight, w < 0 ? 1.0f : 0.0f);
+                const auto y = render (p, tone, 512, {}, false);
+                const double h1 = goertzel (y, f0), h2 = goertzel (y, 2 * f0), h3 = goertzel (y, 3 * f0);
+                if (w == 0.0f) base = h1;
+                std::cout << "| " << String (f0, 0) << " Hz | " << String (std::abs (w), 0) << (w < 0 ? " % Tight" : " %") << " | " << String (h2 - h1, 1) << " | " << String (h3 - h1, 1) << " | "
+                          << String (h1 - base, 2) << " |\n";
+            }
+        }
+        return;
+    }
+
+    // ---- Noise Gate
+    if (only.isEmpty() || only == "gate")
+    {
+    // the playing level the gate learns (1.6.5), over the recording: median and range
+    {
+        ct::Gate g; g.prepare (kSR); g.setAmount (1.0f);
+        std::vector<float> lv;
+        AudioBuffer<float> tmp (in);
+        int gapsClosed = 0, gapsAll = 0;
+        for (int f = 0; f < frames; ++f)
+        {
+            float* c[1] = { tmp.getWritePointer (0) + f * hop };
+            g.process (c, 1, hop);
+            lv.push_back (g.getPlayingLevelDb());
+            if (inDb[(size_t) f] > -150.0f && inDb[(size_t) f] < loud - 40.0f) { ++gapsAll; if (g.getGain() < 0.5f) ++gapsClosed; }
+            if (std::getenv ("CTS_DIAG_TRACE") != nullptr && f % 25 == 0)
+                std::cout << "  t " << String (f * 0.02, 1) << " s: in " << String (inDb[(size_t) f], 1) << " dB RMS / " << String (inPk[(size_t) f], 1)
+                          << " pk, level " << String (g.getPlayingLevelDb(), 1) << ", gate " << String (g.getGain(), 2) << "\n";
+        }
+        std::cout << "\n(the gate on its own at 100 %: closed at the end of " << String (100.0 * gapsClosed / std::max (1, gapsAll), 0) << " % of the gap frames)";
+        std::vector<float> s (lv.begin() + std::min<size_t> (lv.size(), 250), lv.end());   // after the first 5 s
+        std::sort (s.begin(), s.end());
+        std::cout << "\nNoise Gate's playing level (80th pct of note peaks): median " << String (pct (s, 0.5), 1) << " dBFS, 1st-99th pct "
+                  << String (pct (s, 0.01), 1) << " .. " << String (pct (s, 0.99), 1) << " dBFS, lowest " << String (pct (s, 0.0), 1) << " dBFS; gaps' peaks sit "
+                  << String (pct (s, 0.5) - pct (gapPk, 0.5), 1) << " dB (median) / " << String (pct (s, 0.5) - pct (gapPk, 0.9), 1) << " dB (90th pct) under it\n";
+    }
+    std::cout << "\n| Noise Gate | opens under the playing level | gaps turned down > 6 dB | gaps, median change | playing frames changed > 1 dB |\n|---|---|---|---|---|\n";
+    const auto g0 = levels (renderWith ({}), 0, 0);
+    for (float g : { 25.0f, 35.0f, 50.0f, 75.0f, 100.0f })
+    {
+        const auto lv = levels (renderWith ([&] (CleanToneAudioProcessor& p) { set (p, IDs::gate, g); }), 0, 0);
+        int ng = 0, ng6 = 0, np = 0, np1 = 0; std::vector<float> gd;
+        for (int f = 0; f < frames; ++f)
+        {
+            const float d = lv[(size_t) f] - g0[(size_t) f];
+            if (gap (f)) { ++ng; if (d < -6.0f) ++ng6; gd.push_back (d); }
+            if (playing (f)) { ++np; if (std::abs (d) > 1.0f) ++np1; }
+        }
+        std::sort (gd.begin(), gd.end());
+        std::cout << "| " << (int) g << " % | " << String (36.0f - 0.18f * g, 1) << " dB | " << String (100.0 * ng6 / std::max (1, ng), 0) << " % | "
+                  << String (pct (gd, 0.5), 1) << " dB | " << String (100.0 * np1 / std::max (1, np), 1) << " % |\n" << std::flush;
+    }
+    }
+
+    // ---- Clarity: the 200-450 Hz band, and the balance it reacts to
+    if (only.isEmpty() || only == "clarity")
+    {
+    const auto c0 = renderWith ({});
+    const auto lo0 = levels (c0, 200, 450), hi0 = levels (c0, 1000, 3000);
+    std::vector<float> ratio;
+    for (int f = 0; f < frames; ++f) if (playing (f)) ratio.push_back (lo0[(size_t) f] - hi0[(size_t) f]);
+    std::sort (ratio.begin(), ratio.end());
+    int over = 0; for (float r : ratio) if (r > -3.0f) ++over;
+    std::cout << "\nClarity's balance (200-450 Hz vs 1-3 kHz, after pickup voicing and cabinet, playing frames): median "
+              << String (pct (ratio, 0.5), 1) << " dB, 10th-90th pct " << String (pct (ratio, 0.1), 1) << " .. " << String (pct (ratio, 0.9), 1)
+              << " dB; over -3 dB (the fixed line before 1.6.5): " << String (100.0 * over / std::max<size_t> (1, ratio.size()), 0) << " % of playing time\n";
+    // which playing frames are a build-up: the balance in its own top 20 % (over the recording)
+    const float topLine = pct (ratio, 0.8);
+    std::cout << "\n| Clarity | playing time 200-450 Hz cut > 1 dB | > 3 dB | median cut | cut in the muddiest 20 % (median) | cut in the rest (median) | overall level |\n|---|---|---|---|---|---|---|\n";
+    const auto all0 = levels (c0, 0, 0);
+    for (float c : { 30.0f, 60.0f, 100.0f })
+    {
+        const auto o = renderWith ([&] (CleanToneAudioProcessor& p) { set (p, IDs::clarity, c); });
+        const auto lo = levels (o, 200, 450), all = levels (o, 0, 0);
+        int np = 0, n1 = 0, n3 = 0; std::vector<float> cut, cutTop, cutRest; double eOn = 0, eOff = 0;
+        for (int f = 0; f < frames; ++f)
+        {
+            if (! playing (f)) continue;
+            const float d = lo0[(size_t) f] - lo[(size_t) f];
+            ++np; if (d > 1.0f) ++n1; if (d > 3.0f) ++n3; cut.push_back (d);
+            (lo0[(size_t) f] - hi0[(size_t) f] >= topLine ? cutTop : cutRest).push_back (d);
+            eOn += std::pow (10.0, all[(size_t) f] / 10.0); eOff += std::pow (10.0, all0[(size_t) f] / 10.0);
+        }
+        std::sort (cut.begin(), cut.end()); std::sort (cutTop.begin(), cutTop.end()); std::sort (cutRest.begin(), cutRest.end());
+        std::cout << "| " << (int) c << " % | " << String (100.0 * n1 / std::max (1, np), 0) << " % | " << String (100.0 * n3 / std::max (1, np), 0) << " % | "
+                  << String (pct (cut, 0.5), 1) << " dB | " << String (pct (cutTop, 0.5), 1) << " dB | " << String (pct (cutRest, 0.5), 1) << " dB | "
+                  << String (10.0 * std::log10 (eOn / std::max (eOff, 1e-30)), 1) << " dB |\n" << std::flush;
+    }
+    }
+
+    // ---- Ducking (delay) and Reverb Ducking: the effect's own output (with it minus without), playing vs gaps
+    auto duckTable = [&] (const char* name, const char* onId, const char* duckId, std::initializer_list<float> amounts)
+    {
+        const auto dry = renderWith ({});
+        // what the ducking detector sees: a copy of it on the dry signal the effects get (delay: 8 / 100 ms)
+        {
+            ct::PlayingLevel pl; pl.prepare (kSR, -30.0f, -90.0f);
+            const float att = ct::onePoleCoef (8.0, kSR), rel = ct::onePoleCoef (100.0, kSR);
+            float env = 0.0f;
+            std::vector<float> dGap, dPlay, eGap, lvl;
+            for (int f = 0; f < frames; ++f)
+            {
+                float dsum = 0.0f, esum = 0.0f;
+                for (int i = f * hop; i < (f + 1) * hop; ++i)
+                {
+                    const float a = std::abs (dry.getSample (0, i));
+                    env += (a > env ? att : rel) * (a - env);
+                    const float e = ct::gainToDb (env);
+                    pl.process (e);
+                    dsum += ct::duckDepth (e, pl.get()); esum += e;
+                }
+                const float dep = dsum / hop, eAvg = esum / hop - pl.get();
+                if (gap (f)) { dGap.push_back (dep); eGap.push_back (eAvg); }
+                if (playing (f)) dPlay.push_back (dep);
+                lvl.push_back (pl.get());
+            }
+            for (auto* v : { &dGap, &dPlay, &eGap, &lvl }) std::sort (v->begin(), v->end());
+            std::cout << "\n(detector: playing level median " << String (pct (lvl, 0.5), 1) << " dB; depth while playing median " << String (pct (dPlay, 0.5), 2)
+                      << ", in gaps median " << String (pct (dGap, 0.5), 2) << " / 90th pct " << String (pct (dGap, 0.9), 2)
+                      << "; gap envelope under the level: median " << String (-pct (eGap, 0.5), 1) << " dB, 10th pct " << String (-pct (eGap, 0.9), 1) << " dB)\n";
+        }
+        auto wetLevels = [&] (float duck)
+        {
+            const auto o = renderWith ([&] (CleanToneAudioProcessor& p) { set (p, onId, 1); set (p, duckId, duck); });
+            AudioBuffer<float> w (1, n);
+            for (int i = 0; i < n; ++i) w.setSample (0, i, o.getSample (0, i) - dry.getSample (0, i));
+            return levels (w, 0, 0);
+        };
+        const auto w0 = wetLevels (0);
+        std::cout << "\n| " << name << " | effect level while playing | in gaps (> 40 dB under loud) | after notes (25-40 dB under) |\n|---|---|---|---|\n";
+        for (float d : amounts)
+        {
+            const auto w = wetLevels (d);
+            double pOn = 0, pOff = 0, gOn = 0, gOff = 0, tOn = 0, tOff = 0;
+            for (int f = 0; f < frames; ++f)
+            {
+                const double a = std::pow (10.0, w[(size_t) f] / 10.0), b = std::pow (10.0, w0[(size_t) f] / 10.0);
+                if (playing (f)) { pOn += a; pOff += b; }
+                else if (gap (f)) { gOn += a; gOff += b; }
+                else if (inDb[(size_t) f] > -150.0f && inDb[(size_t) f] < loud - 25.0f) { tOn += a; tOff += b; }
+            }
+            auto rel = [] (double x, double y) { return y > 0 ? String (10.0 * std::log10 (std::max (x, 1e-30) / y), 1) + " dB" : String ("-"); };
+            std::cout << "| " << (int) d << " % | " << rel (pOn, pOff) << " | " << rel (gOn, gOff) << " | " << rel (tOn, tOff) << " |\n" << std::flush;
+        }
+    };
+    if (only.isEmpty() || only == "duck")
+    {
+        duckTable ("Ducking (delay)", IDs::dlyOn, IDs::dlyDuck, { 30.0f, 50.0f, 100.0f });
+        duckTable ("Reverb Ducking", IDs::revOn, IDs::revDuck, { 30.0f, 50.0f, 100.0f });
+    }
+}
+
 int main (int argc, char* argv[])
 {
     ScopedJuceInitialiser_GUI init;
@@ -1747,6 +2312,17 @@ int main (int argc, char* argv[])
     const String mode = argc > 1 ? String (argv[1]) : String();
     verbose = mode == "--verbose";
 
+    if (mode == "--diag-controls" && argc > 2)
+    {
+        double from = 0, len = 0; String only;
+        for (int i = 3; i + 1 < argc; ++i)
+        {
+            if (String (argv[i]) == "--from") from = String (argv[i + 1]).getDoubleValue();
+            if (String (argv[i]) == "--len") len = String (argv[i + 1]).getDoubleValue();
+            if (String (argv[i]) == "--only") only = String (argv[i + 1]);
+        }
+        diagControls (String (argv[2]), from, len, only); return 0;
+    }
     if (mode == "--snapshots" && argc > 2) return snapshots (File (String (argv[2])));
     if (mode == "--lab")
     {

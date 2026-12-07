@@ -428,7 +428,7 @@ void CleanToneAudioProcessor::loadFactoryPreset (int index)
 
     for (auto* p : getParameters())
         if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
-            if (! isUserTrim (rp->getParameterID()))  // Output / Auto Level / Compressor On are the user's own setup
+            if (! isUserTrim (rp->getParameterID()))  // Input / Output / Auto Level / Tempo are the user's own setup
                 rp->setValueNotifyingHost (rp->getDefaultValue());
 
     for (const auto& [id, value] : presets[(size_t) index].values)
@@ -528,9 +528,14 @@ bool CleanToneAudioProcessor::loadUserPreset (const juce::String& name)
             const auto id = rp->getParameterID();
             if (isUserTrim (id)) continue;
             float norm = rp->getDefaultValue();       // params missing from older presets -> default
+            bool found = false;
             for (auto* e : xml->getChildWithTagNameIterator ("PARAM"))
                 if (e->getStringAttribute ("id") == id)
+                {
                     norm = rp->convertTo0to1 ((float) e->getDoubleAttribute ("value"));
+                    found = true;
+                }
+            if (! found && wasUserTrim (id)) continue;   // a preset from before 1.6.4: the compressor switches stay as they are
             rp->setValueNotifyingHost (norm);
         }
     keepOldIRTiming (*xml);

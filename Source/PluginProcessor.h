@@ -121,8 +121,11 @@ private:
         return 0.0f;
     }
     struct ParamEntry { const char* id; std::atomic<float>* value; };
-    // the user's own setup rather than the sound: presets leave these alone
-    static bool isUserTrim (const juce::String& id) { return id == IDs::outGain || id == IDs::autoLevel || id == IDs::compOn || id == IDs::compLook || id == IDs::dlyBpm; }
+    // what presets (factory and your own) never set, the family rule since 1.6.4: Auto Level (listening), Input and
+    // Output (levels for this recording and mix), the delay's Tempo (the song). Before 1.6.4 presets also left the
+    // compressor's ON and LOOKAHEAD alone and kept Input; a preset file without those switches leaves them as they are.
+    static bool isUserTrim (const juce::String& id) { return id == IDs::inGain || id == IDs::outGain || id == IDs::autoLevel || id == IDs::dlyBpm; }
+    static bool wasUserTrim (const juce::String& id) { return id == IDs::compOn || id == IDs::compLook; }
     juce::File presetFile (const juce::String& name) const;
     void captureSnapshot();
 

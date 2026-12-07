@@ -47,6 +47,8 @@ public:
     {
         sr = fs;
         maxBlock = std::max (16, maxBlockSize);
+        inGainBuf.assign ((size_t) maxBlock, 1.0f);
+        dryBuf.assign ((size_t) maxBlock, 0.0f);
         hum.prepare (sr, maxBlock);
         gate.prepare (sr);
         pickup.prepare (sr, maxBlock);
@@ -130,11 +132,12 @@ private:
         for (int i = 0; i < n; ++i)
         {
             const float g = inGain.next (inGainT, gainCoef);
+            inGainBuf[(size_t) i] = g;
             for (int c = 0; c < mainCh; ++c) ch[c][i] *= g;
         }
 
         hum.process (ch, mainCh, n);
-        gate.process (ch, mainCh, n);
+        gate.process (ch, mainCh, n, inGainBuf.data());   // (it listens to the guitar before the Input knob)
         pickup.process (ch, mainCh, n);
         comp.process (ch, mainCh, n);
         pick.process (ch, mainCh, n);
@@ -148,8 +151,10 @@ private:
             std::copy (ch[0], ch[0] + n, ch[1]);
 
         float* R = numOutCh > 1 ? ch[1] : nullptr;
+        // the dry guitar, for the reverb's Ducking: the delay's echoes shouldn't hold the reverb down in the gaps
+        for (int i = 0; i < n; ++i) dryBuf[(size_t) i] = R != nullptr ? 0.5f * (ch[0][i] + R[i]) : ch[0][i];
         delay.process (ch[0], R, n);
-        reverb.process (ch[0], R, n);
+        reverb.process (ch[0], R, n, dryBuf.data());
     }
 
     void stepSmoothers()
@@ -200,6 +205,7 @@ private:
 
     double sr = 48000.0;
     int maxBlock = 512, phase = 0;
+    std::vector<float> inGainBuf, dryBuf;     // per segment: the Input knob's gain, the dry guitar (sized in prepare)
     bool primed = false, moving = false;
     float stepCoef = 0.1f;
     Settings last;

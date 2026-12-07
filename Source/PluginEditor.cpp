@@ -252,10 +252,14 @@ CleanToneAudioProcessorEditor::CleanToneAudioProcessorEditor (CleanToneAudioProc
                                  "without the low end blooming. Best with humbuckers, drop tunings or a lot of Warmth.");
     pick.slider.setTooltip ("Pick: brings the attack of each note forward (+) for more snap and definition, or "
                             "softens it (-) for a rounder start. The body of the note is left alone. Double-click to reset.");
-    clarity.slider.setTooltip ("Clarity: trims the muddy low mids (around 300 Hz) only when they build up - chords, "
-                               "the neck pickup, a boomy cabinet - and leaves a balanced tone alone. Double-click to reset.");
+    clarity.slider.setTooltip ("Clarity: trims the muddy low mids (around 300 Hz) when they build up beyond your guitar's "
+                               "usual balance - chords, the neck pickup, a boomy cabinet. Double-click to reset.");
     revDuck.slider.setTooltip ("Reverb Ducking: the reverb backs off while you play and blooms in the gaps, so it "
-                               "never washes over the notes. Double-click to reset.");
+                               "never washes over the notes. It follows how loud you play. Double-click to reset.");
+    gate.slider.setTooltip ("Noise Gate: turns the noise down in the gaps; it follows how loud you play, so Input "
+                            "doesn't change it, and higher settings close sooner. Double-click to reset.");
+    dlyDuck.slider.setTooltip ("Ducking: pulls the repeats back while you play and lets them bloom when you stop; "
+                               "it follows how loud you play. Double-click to reset.");
     compLook.button.setTooltip ("Lets the compressor see each pick attack 3 ms early, so even the fastest transients "
                                 "are caught smoothly. Adds 3 ms of latency (reported to the host). "
                                 "Stays as you set it when you change presets.");

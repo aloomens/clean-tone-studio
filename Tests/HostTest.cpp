@@ -384,15 +384,35 @@ int main (int argc, char* argv[])
         for (auto* p : plugin->getParameters())
             if (p->getName (64) != "Bypass" && p->getName (64) != "Program") params.add (p);
         std::sort (params.begin(), params.end(), [] (auto* a, auto* b) { return a->getName (64) < b->getName (64); });
+        const bool dbgAuto = std::getenv ("CTS_DEBUG_AUTOMATION") != nullptr;   // debug: the settings at the peak
+        StringArray snaps;
         auto out = render (*plugin, guitar, 1, 2, [] { return 256; }, [&] (int)
         {
             for (auto* p : params)
                 if (r.nextInt (4) == 0)
                     p->setValue (r.nextFloat());
+            if (dbgAuto)
+            {
+                String t;
+                for (auto* p : params) t << p->getName (64) << " " << p->getCurrentValueAsText() << " (" << String (p->getValue(), 3) << "); ";
+                snaps.add (t);
+            }
         });
         const auto s = analyse (out, tailStart);
+        if (dbgAuto)
+        {
+            int at = 0; float pk = 0;
+            for (int c = 0; c < out.getNumChannels(); ++c)
+                for (int i = 0; i < out.getNumSamples(); ++i)
+                    if (std::abs (out.getSample (c, i)) > pk) { pk = std::abs (out.getSample (c, i)); at = i; }
+            const int b = at / 256;
+            std::cout << "  peak " << Decibels::gainToDecibels (pk) << " dBFS at " << String (at / kSR, 3) << " s (block " << b << ")\n";
+            for (int k = std::max (0, b - 2); k <= b && k < snaps.size(); ++k) std::cout << "  block " << k << ": " << snaps[k] << "\n";
+        }
         check (s.finite, "random automation finite");
-        check (s.peak < 8.0f, "random automation bounded (peak " + String (Decibels::gainToDecibels (s.peak), 1) + " dBFS)");
+        // +30 dBFS, THE_LAB's own limit for extremes: random draws can stack Input +20 dB, Output +11 dB and EQ boosts
+        // with Auto Level off (+19 dBFS on the LV2 run, by design); a runaway goes far past it
+        check (s.peak < 31.6f, "random automation bounded (peak " + String (Decibels::gainToDecibels (s.peak), 1) + " dBFS)");
         // presets keep the user's Output / Auto Level, so put those back after randomising
         setParam (*plugin, "Output", 0.0f);
         setParam (*plugin, "Auto Level", 1.0f);
@@ -464,6 +484,7 @@ int main (int argc, char* argv[])
             const float d = loudNow() - base;
             check (std::abs (d) < 1.5f, String (ch.name) + " -> " + String (ch.value) + ": " + String (d, 2) + " dB change");
         }
+        setParam (*plugin, "Input", 0);   // presets leave Input alone (since 1.6.4): put it back for the tests below
         setParam (*plugin, "Cabinet", 0);
         { const float d = loudNow() - base; check (std::abs (d) < 1.5f, "Cabinet off: " + String (d, 2) + " dB change"); }
 

@@ -1,4 +1,4 @@
-# Clean Tone Studio 1.6.3 (VST3 + standalone)
+# Clean Tone Studio 1.6.6 (VST3 + standalone)
 
 A channel strip for Windows (and, as a beta, Linux) for recording clean electric guitar: smooth and detailed, full-bodied, with plenty of sustain, a clean reverb and a smooth delay. Voicings are tuned for both single-coil and humbucker pickups.
 
@@ -44,6 +44,32 @@ sudo apt install build-essential cmake ninja-build pkg-config libasound2-dev lib
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build
 sh Tools/package-linux.sh    # optional: makes the zip in dist/
 ```
+
+## What's new in 1.6.6
+
+- **Bass works across its whole range.** It was a shelf at 100 Hz, below most of a guitar once the Low Cut and the cabinet have done their work, so ±12 dB changed the sound by only 0.2–1.3 dB. It now turns at 200 Hz, where a guitar's low end is. On two real DI recordings, +12 dB now adds 2.0–4.5 dB overall (+2 to +3.7 dB at 200–400 Hz) and −12 dB takes away 1.7–3.3 dB. The three presets that use a little Bass (±1–2 dB) get a little more of it.
+- **Clarity does more when you turn it up.** It still waits until the low mids build up 3 dB beyond your guitar's usual balance, so even playing passes untouched, but it then cuts more steeply. On the same recordings at 100 %: −1.2 to −1.55 dB overall (was −0.9 to −1.3), with low settings about as gentle as before (30 %: −0.4 to −0.5 dB).
+- THE_LAB on 1.6.6 with Bass at +12 dB: Stress and Software GOOD, latency 5 samples reported and measured, no clicks, the same response at every sample rate.
+- Two tests corrected: the stereo check left the end of its recording undefined (on Linux it could read leftover memory), and the random-automation check now uses THE_LAB's limit for extremes, +30 dBFS (random settings can stack +20 dB of Input and +11 dB of Output with Auto Level off).
+- 1.6.6 includes everything from 1.6.4 and 1.6.5, which were not released on their own.
+
+## What's new in 1.6.5
+
+Noise Gate, Clarity and both Ducking controls now follow your guitar, so they do the same on a quiet or a loud DI. Checked on two real DI recordings (a clean single-note take and a fuller one):
+
+- **Noise Gate works at the settings the presets use.** It used to open at a fixed level (−74 dBFS at 25 %), but a real DI's gaps sit around −60 to −64 dBFS, so at 25–50 % it never closed (0–7 % of the gaps turned down). It now learns how loud you play (the usual peak of your recent notes) and opens a set distance under that: 31.5 dB under at 25 %, 18 dB under at 100 % (it closes 6 dB lower). On the recordings, 25 % now turns down 68–78 % of the gaps and 100 % 90–94 %, while touching 0–0.1 % of the playing at 25 %. It listens to the guitar before the **Input** knob, so turning Input up or down doesn't change what it lets through. It holds its level through long pauses and noise before the first note, and follows within two phrases if you suddenly play 35 dB softer or louder.
+- **Clarity no longer cuts all the time.** It compared the low mids with a fixed balance that real guitars after the cabinet sit 15–17 dB above, so it cut on nearly every note: at 60 % the whole take lost 3.4 dB of low mids, like a fixed EQ cut. It now compares them with your guitar's own usual balance (its average over the last several seconds of playing) and trims only when they build up beyond that. On the recordings at 60 %: no cut on most of the playing, 1–2.3 dB on the muddiest fifth, −0.5 to −0.8 dB overall. A steady dark or bright tone is left alone (0.0 / −0.1 dB), and a 9 dB build-up gets dips of up to 8 dB at 100 %. It listens while it's at 0 %, so it knows your guitar when you turn it up.
+- **Ducking and Reverb Ducking are much stronger while you play and come back sooner when you stop.** Both measured the guitar against a fixed level, so a real DI got about a third of the depth: at 100 % the echoes dropped only 4.8 dB and the reverb 5.4 dB. They now compare the guitar with your playing level: at 100 % the echoes drop 12–15 dB and the reverb 15–16 dB while you play. The echoes are back within about 2 dB in the gaps (they let go in 100 ms, was 320 ms; the reverb in 150 ms, was 450 ms). 30 % and 50 % now give about −2.5 and −4.7 dB while playing (were about −1.2 and −2.2).
+- **Reverb Ducking listens to your guitar, not to the delay's echoes** in front of it, so the reverb blooms in the gaps even while echoes ring there (in the test, echoes 6 dB under the notes would hold it down 6.6 dB in the gaps; now it stays at full level there).
+- New tests for all of this (quiet, normal and loud guitars; the Input knob; a long pause; a sudden 35 dB change; echoes in the gaps; a steady tone versus a build-up).
+- The presets are unchanged: their Noise Gate (25–35 %) and Ducking (30–50 %) settings now have the effect they were meant to have. Projects open with the same settings; with Noise Gate, Clarity or Ducking turned up they will sound different (that's the fix). With all four at 0 nothing changes.
+
+## What's new in 1.6.4
+
+- **Presets follow one rule, shared with the other Open Studio plugins:** a preset holds the sound, and leaves alone what belongs to your recording, your mix or your song, and what you use only to listen. See [Presets](#presets).
+- **Presets now set the compressor's ON and LOOKAHEAD switches**, like every other control, so a preset made with the compressor off comes back with it off. Presets saved before 1.6.4 don't contain these two switches and leave them as they are.
+- **Presets no longer change Input.** Input, Output, Auto Level and the delay's Tempo stay where you set them.
+- No change to the sound; projects and app settings are where they were.
 
 ## What's new in 1.6.3
 
@@ -199,12 +225,12 @@ Put it on a **mono** guitar track. It accepts mono and outputs stereo, so the de
 
 | Section | Controls | What it does |
 |---|---|---|
-| **Input** | Input, Noise Gate, Pickup, Hum Filter | **Pickup** picks a corrective voicing and sets the level so both pickup types drive the compressor the same way. *Single Coil* adds low-mid body, softens the 3.3 kHz "ice-pick" and smooths the top end. *Humbucker* clears out mud around 320 Hz and opens up detail around 2.6 kHz and above 6 kHz. *Flat* leaves the signal unchanged. **Hum Filter** puts narrow notches on the 50 Hz or 60 Hz mains hum and its harmonics, which helps with single coils. **Noise Gate** keeps hiss down when Sustain is high. It opens instantly, holds for 35 ms and has 6 dB of hysteresis, so notes fading through the threshold close it once and smoothly, without buzzing or stuttering. |
+| **Input** | Input, Noise Gate, Pickup, Hum Filter | **Pickup** picks a corrective voicing and sets the level so both pickup types drive the compressor the same way. *Single Coil* adds low-mid body, softens the 3.3 kHz "ice-pick" and smooths the top end. *Humbucker* clears out mud around 320 Hz and opens up detail around 2.6 kHz and above 6 kHz. *Flat* leaves the signal unchanged. **Hum Filter** puts narrow notches on the 50 Hz or 60 Hz mains hum and its harmonics, which helps with single coils. **Noise Gate** keeps hiss down in the gaps, which matters most when Sustain is high. It learns how loud you play (since 1.6.5) and opens a set distance under that: 31.5 dB under at 25 %, 18 dB under at 100 %. It listens before the **Input** knob, so Input doesn't change what it lets through. It opens instantly, holds for 35 ms and has 6 dB of hysteresis, so notes fading through the threshold close it once and smoothly, without buzzing or stuttering. |
 | **Sustain / Dynamics** | ON, LOOKAHEAD, Sustain, Attack, Blend, Pick, GR meter | Smooth optical-style compressor with RMS detection through a 100 Hz sidechain high-pass (low notes don't over-compress), a soft knee and a two-stage release: it slows down the harder it compresses, and after sustained playing a slow "memory" stage lets go gently. **LOOKAHEAD** lets it see pick attacks 3 ms early (adds 3 ms latency, reported to the host). **Pick** brings each note's attack forward (+) or softens it (−) without touching the rest of the note. **Sustain** raises the compression and the automatic make-up gain together, so notes ring longer without a jump in volume. A longer **Attack** lets more of the pick attack through. **Blend** mixes in the uncompressed signal (parallel compression) for more detail. **ON** switches the compressor off when you already use a hardware compressor before your interface. It fades over about 50 ms, so it never clicks. Auto Level keeps the volume the same either way. Because it depends on your hardware rather than the sound, presets (factory and your own) leave it where you set it. |
-| **Tone & Cabinet** | Warmth, TIGHT, Clarity, Bass, Mid, Mid Freq, Presence, Treble, Low Cut, High Cut, Cabinet, IR A / B, A / B blend, ALIGN | **Warmth** is a tube-style stage: mostly even-harmonic saturation for fullness, stronger on low notes than high ones, with a bias that breathes with your picking. It is 4× oversampled and anti-aliased, and level-matched at low levels. The bottom 10 % of the knob fades it in, so 0 % is completely clean. **TIGHT** keeps the deep lows out of it. **Clarity** trims the muddy low mids (around 300 Hz) only when they build up. **Cabinet** offers filter-based speaker voicings (Open 1x12, Classic 2x12, Closed 4x12), **IR Loader** for your own impulse responses (two slots with a blend, zero latency, saved with the project and your presets), or **Off (DI)**. **ALIGN** (on by default) makes each IR start at once and lets two IRs blend without the low end cancelling, keeping each IR's frequency response exactly. |
-| **Delay** | On, Sync, division, Time, Feedback, Tone, Mod, Ducking, Ping-Pong, Level | Repeats get progressively darker. Changing the time makes the delay glide like tape instead of clicking; the glide speeds up and slows down smoothly and never bends the pitch more than 40 %. **Mod** adds subtle modulation, in one of two styles: **Sine** (a smooth, even sway) or **Tape** (slow irregular wow, flutter and gentle tape softening). **Ducking** pulls the repeats down while you play and lets them bloom when you stop. **Sync** follows the host tempo in a DAW (shown read-only next to the division menu). In the standalone app it uses the **Tempo** control, set by dragging, typing or **Tap**. |
-| **Reverb** | On, Size, Decay, Pre-Delay, Tone, Low Cut, Level, Ducking | Early reflections followed by a diffuse network of 16 delay lines with slow modulation, so the tail is smooth and dense without metallic ringing. **Decay** is the measured decay time of the low end; above the **Tone** frequency it decays about four times faster. **Ducking** pulls the reverb back while you play and lets it bloom when you stop. **Low Cut** (200 Hz by default) keeps the low end of the reverb from getting muddy. |
-| **Output** | Output, Auto Level, IN/OUT meters | **Auto Level** (on by default) keeps the output as loud as the input whenever you change presets or settings, so you can compare tones without louder automatically sounding better. The readout shows the correction it is applying. **Output** is the only control that changes the final level. Changing presets leaves Output and Auto Level where you set them. |
+| **Tone & Cabinet** | Warmth, TIGHT, Clarity, Bass, Mid, Mid Freq, Presence, Treble, Low Cut, High Cut, Cabinet, IR A / B, A / B blend, ALIGN | **Warmth** is a tube-style stage: mostly even-harmonic saturation for fullness, stronger on low notes than high ones, with a bias that breathes with your picking. It is 4× oversampled and anti-aliased, and level-matched at low levels. The bottom 10 % of the knob fades it in, so 0 % is completely clean. **TIGHT** keeps the deep lows out of it. **Clarity** trims the muddy low mids (around 300 Hz) only when they build up beyond your guitar's usual balance (its average over the last several seconds of playing, since 1.6.5), so it never acts as a fixed EQ cut. **Cabinet** offers filter-based speaker voicings (Open 1x12, Classic 2x12, Closed 4x12), **IR Loader** for your own impulse responses (two slots with a blend, zero latency, saved with the project and your presets), or **Off (DI)**. **ALIGN** (on by default) makes each IR start at once and lets two IRs blend without the low end cancelling, keeping each IR's frequency response exactly. |
+| **Delay** | On, Sync, division, Time, Feedback, Tone, Mod, Ducking, Ping-Pong, Level | Repeats get progressively darker. Changing the time makes the delay glide like tape instead of clicking; the glide speeds up and slows down smoothly and never bends the pitch more than 40 %. **Mod** adds subtle modulation, in one of two styles: **Sine** (a smooth, even sway) or **Tape** (slow irregular wow, flutter and gentle tape softening). **Ducking** pulls the repeats down while you play and lets them bloom when you stop. It compares the guitar with how loud you play (since 1.6.5): at 100 % the repeats drop 12–15 dB under your notes and are back within about 2 dB in the gaps. **Sync** follows the host tempo in a DAW (shown read-only next to the division menu). In the standalone app it uses the **Tempo** control, set by dragging, typing or **Tap**. |
+| **Reverb** | On, Size, Decay, Pre-Delay, Tone, Low Cut, Level, Ducking | Early reflections followed by a diffuse network of 16 delay lines with slow modulation, so the tail is smooth and dense without metallic ringing. **Decay** is the measured decay time of the low end; above the **Tone** frequency it decays about four times faster. **Ducking** pulls the reverb back while you play and lets it bloom when you stop. Like the delay's, it follows how loud you play, and it listens to your guitar, not to the delay's echoes, so the reverb still blooms while echoes ring in the gaps. **Low Cut** (200 Hz by default) keeps the low end of the reverb from getting muddy. |
+| **Output** | Output, Auto Level, IN/OUT meters | **Auto Level** (on by default) keeps the output as loud as the input whenever you change presets or settings, so you can compare tones without louder automatically sounding better. The readout shows the correction it is applying. **Output** is the only control that changes the final level. Changing presets leaves Input, Output and Auto Level where you set them. |
 
 ### How Auto Level works
 
@@ -213,7 +239,7 @@ Auto Level keeps a fixed reference clip: single notes followed by ringing, overl
 The correction depends on the settings only, so the same settings always sound the same, in every bounce and every reopened project. It runs inside the audio callback in audio time and takes about half a second after you stop turning a knob, at any buffer size. While it measures it uses about 4× the plugin's normal CPU for that half second. Settings it has measured recently come back instantly. It never reacts to your playing, so it never fights the Sustain compressor or flattens your dynamics.
 
 Because it matches at a typical DI level, set your interface so the guitar peaks around −12 dBFS (see the gain-staging tip). If you play much hotter or quieter, the compressor works harder or lighter than in the reference, and the match is a little less exact.
-Measured result: with Auto Level off, the 8 presets span about 7 dB of loudness. With it on, they all fall within 1 dB, and big moves such as Bass ±12, Sustain 0→100, Input ±12, Reverb Level 100 or Cabinet off change the level by less than 1 dB. A reopened project starts at exactly the same level, sample for sample.
+Measured result: with Auto Level off, the 8 presets span about 7 dB of loudness. With it on, they all fall within 1 dB, and big moves such as Bass ±12, Sustain 0→100, Input ±12, Reverb Level 100 or Cabinet off change the level by about 1 dB or less. A reopened project starts at exactly the same level, sample for sample.
 
 Double-click any knob to reset it.
 
@@ -222,17 +248,19 @@ Double-click any knob to reset it.
 Every control can be moved while you play without clicks or zipper noise. Gains and mixes glide with an S-shaped curve. Filter controls glide sample by sample. Pickup, Cabinet and Hum Filter crossfade over 30 ms. Delay and reverb fade in from silence when switched on. All of this runs on a fixed sample grid, so it sounds the same at any buffer size.
 ## Presets
 
-Factory presets: Studio Clean · Glassy Single Coil · Warm Jazz Humbucker · Humbucker Chime · Funk Snap · Endless Sustain · Ambient Swell · DI Clean (No Cab)
+**Factory presets:** Studio Clean (the default), Glassy Single Coil, Warm Jazz Humbucker, Humbucker Chime, Funk Snap, Endless Sustain, Ambient Swell and DI Clean (No Cab).
 
-### Your own presets
+**Your own presets:** **Save** (next to the preset menu) names the current sound and keeps it under **My Presets**; press Enter to save or Esc to cancel, and if the name exists, the button changes to **Replace**. **Delete** removes one of yours (click twice; it goes to the Recycle Bin). "(edited)" after the name means knobs have moved since it was loaded; pick it again to go back. Your presets are `.ctpreset` files in `Documents\Clean Tone Studio\Presets` (`~/Documents/Clean Tone Studio/Presets` on Linux), shared by the app and the plugin; an open window picks up presets saved elsewhere within about 2 seconds. Copy the folder to move them to another computer. Your DAW's program list shows the factory presets; your own are in the plugin's preset menu, and a project remembers which one it uses.
 
-- **Save** (next to the preset menu) stores the current sound under a name you type. Press Enter to save or Esc to cancel. If the name already exists, the button changes to **Replace**, so you can't overwrite a preset by accident.
-- Your presets appear in the preset menu under **My Presets**. "(edited)" after the name means knobs have moved since it was loaded. Pick the preset again to go back to it.
-- **Delete** asks you to click again ("Sure?"), then moves the file to the Recycle Bin.
-- Like factory presets, they never change **Output**, **Auto Level**, the delay's **Tempo**, or the compressor's **ON** and **LOOKAHEAD** switches.
-- If the IR Loader has impulse responses loaded, they are saved inside the preset too.
-- They're stored as `.ctpreset` files in `Documents\Clean Tone Studio\Presets`. The app and the VST3 share this folder, and an open window picks up presets saved elsewhere within about 2 seconds. Copy the folder to move presets to another PC.
-- In Cubase, user presets live in the plugin's own menu. Cubase's program list only shows the factory presets. Cubase projects remember which preset was active.
+**What a preset saves:** the sound. Every knob and switch in Input (Noise Gate, Pickup, Hum Filter), Sustain / Dynamics, Tone & Cabinet, Delay and Reverb, including the sections' on switches and the compressor's **ON** and **LOOKAHEAD** (since 1.6.4). Impulse responses loaded in the IR Loader are saved inside the preset too, so it works on another computer without the IR files.
+
+**What a preset leaves alone** (factory presets and your own), because it belongs to your recording, your mix or your song rather than the sound:
+
+- **Auto Level**: a listening aid that keeps tones at the same loudness.
+- **Input** and **Output**: the levels for this recording and this mix.
+- The delay's **Tempo**: the song's.
+
+(Before 1.6.4, presets also set Input and left the compressor's ON and LOOKAHEAD alone. A preset saved before 1.6.4 still leaves those two switches as they are.)
 
 ## Gain-staging tip
 
@@ -240,7 +268,7 @@ Aim for DI peaks of about −12 dBFS at the interface; that's the level Auto Lev
 
 ## Building
 
-The version number lives in `CMakeLists.txt` (`project(... VERSION 1.6.3)`), and the product name next to it (`CTS_PRODUCT_NAME`); the plugin window, the saved settings and the Windows file properties all take them from there. The CMake target and the plugin codes stay `CleanToneStudio` / `Ctna` / `Ctgs`, so projects made with every version keep loading.
+The version number lives in `CMakeLists.txt` (`project(... VERSION 1.6.5)`), and the product name next to it (`CTS_PRODUCT_NAME`); the plugin window, the saved settings and the Windows file properties all take them from there. The CMake target and the plugin codes stay `CleanToneStudio` / `Ctna` / `Ctgs`, so projects made with every version keep loading.
 
 Requirements: Visual Studio 2022 (or Build Tools) and CMake 3.22+. JUCE 8.0.4 and the ASIO SDK are included under `external/`.
 
@@ -276,7 +304,7 @@ It writes a WAV file for each preset to `test-output\`.
 5. **Click scan**: all 234 parameter moves (every switch both ways, every choice to every other choice, every control) with every module running.
 6. **Measurements**: latency exactness, gate transparency, neutral flatness, silence and CPU, with limits.
 7. **THE_LAB replicas**: no memory allocation in `processBlock` (counted), buffer sizes 64 / uneven / 8192 / 0-sample with Auto Level on, two copies side by side, state loaded back into the same copy, one copy run twice and after much louder material, every continuous control at 0 % and 100 % then back on one copy, bit-identical stereo paths, and the 10 kHz high-note spur test.
-8. **1.4 modules**: convolution versus exact convolution at 44.1 / 48 / 96 kHz; the IR Loader at different buffer sizes, in projects, presets and pre-1.4 projects; IR changes while playing (no allocation, no clicks); reverb decay time at low and high frequencies; compressor sidechain and two-stage release; lookahead latency; Tape modulation; Warmth's frequency dependence; and the window (opens at full size, scales, maximize button in the app). Since 1.4.1 and 1.5 it also covers ALIGN, Auto Level across sample rates, the delay Tempo and Tap, and Clarity, Pick, TIGHT and reverb Ducking each doing what they say.
+8. **1.4 modules**: convolution versus exact convolution at 44.1 / 48 / 96 kHz; the IR Loader at different buffer sizes, in projects, presets and pre-1.4 projects; IR changes while playing (no allocation, no clicks); reverb decay time at low and high frequencies; compressor sidechain and two-stage release; lookahead latency; Tape modulation; Warmth's frequency dependence; and the window (opens at full size, scales, maximize button in the app). Since 1.4.1 and 1.5 it also covers ALIGN, Auto Level across sample rates, the delay Tempo and Tap, and Clarity, Pick, TIGHT and reverb Ducking each doing what they say. Since 1.6.5: Noise Gate on quiet, normal and loud guitars, with the Input knob, through a long pause and a sudden 35 dB change; Ducking and Reverb Ducking at two playing levels and with echoes in the gaps; Clarity on a steady tone versus a build-up.
 
 Sections 2–4 run at 44.1, 48 and 96 kHz.
 
@@ -308,6 +336,8 @@ Sections 2–4 run at 44.1, 48 and 96 kHz.
 - **CPU per module**, plus the background cost of each Auto Level re-measure.
 
 The latest results are in [Reports/measurements.md](Reports/measurements.md).
+
+**Adaptive controls (since 1.6.5).** Noise Gate, Clarity, Ducking and Reverb Ducking learn how loud you play (Clarity also learns your guitar's usual low-mid balance), so with any of them turned up the plugin is time-variant by design: THE_LAB's repeatability, "after louder material" and recall-glide tests can show a difference while they relearn (the gate and Ducking within a few notes, Clarity over several seconds). For a clean measurement set all four to 0: at 0 they don't change the sound, though they keep listening. Noise Gate, Clarity and Reverb Ducking are at 0 by default; the delay's Ducking is at 30 % but acts only with the delay on. The presets that use them: Funk Snap (Noise Gate 25 %), Endless Sustain (Noise Gate 35 %, delay Ducking 30 %) and Ambient Swell (delay Ducking 50 %).
 
 `PresetTest` exercises the user-preset system directly: save, load, overwrite, names Windows doesn't allow in file names, blank names, delete, corrupt files, two instances sharing the folder, and project save/restore. It uses a temporary folder.
 
